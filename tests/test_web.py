@@ -21,9 +21,11 @@ from srs_gateway.web import (
     DOWN_HEADER,
     FRAME_VOICE,
     UP_HEADER,
+    TicketFilter,
     TicketStore,
     WebError,
     WebHub,
+    run_session,
 )
 
 PILOT = short_guid()
@@ -65,6 +67,7 @@ async def hub(fake_srs):
     await rx.conn.wait_connected(2)
     h = WebHub(WebConfig(max_sessions=3, max_sessions_per_server=2), {fake_srs.port: rx, 5999: None})
     h.declare_delay_s = 0.01
+    h.redeclare_min_s = 0.0
     yield h, rx, fake_srs
     await h.close()
     await rx.close()
@@ -455,3 +458,60 @@ async def test_kick_revokes_pending_tickets(hub):
     assert await h.kick("42") == 0
     with pytest.raises(WebError):
         await h.open(token, FakeSocket())
+
+
+async def test_redeclarations_grouped_and_spaced(hub):
+    """Des réglages rapprochés font une seule redéclaration, au plus une par `redeclare_min_s`."""
+    h, _, srs = hub
+    h.redeclare_min_s = 0.4
+    session, _ = await open_session(h, srs.port, radios=None)
+    await srs.wait_for(lambda: srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE))
+    for freq in (251.0, 124.0, 30.0):
+        await session.on_text(json.dumps({"type": "tune", "radios": [{"freq_mhz": freq}]}))
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(0.15)
+    assert len(srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE)) == 1  # pas avant 0,4 s après la déclaration
+    await srs.wait_for(lambda: len(srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE)) == 2)
+    await asyncio.sleep(0.6)
+    full = srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE)
+    assert len(full) == 2 and len(srs.of_type(MsgType.GATEWAY_CLIENT_DISCONNECT)) == 1
+    assert full[-1]["Client"]["RadioInfo"]["radios"][1]["freq"] == 30e6  # le dernier réglage
+
+
+class GoneSocket(FakeSocket):
+    """Navigateur fermé brutalement : tout envoi lève l'exception de Starlette."""
+
+    async def send_bytes(self, data: bytes) -> None:
+        from starlette.websockets import WebSocketDisconnect
+
+        raise WebSocketDisconnect(1006)
+
+
+async def test_browser_gone_while_sending_ends_quietly(hub, caplog):
+    h, rx, srs = hub
+    sock = GoneSocket()
+    session = await h.open(ticket(h, srs.port), sock)
+    await session.on_text(json.dumps({"type": "tune", "radios": [{"freq_mhz": 251.0}]}))
+    never = asyncio.Event()
+
+    async def receive() -> dict:
+        await never.wait()
+        return {"type": "websocket.disconnect"}
+
+    srs.inject_voice(pilot_packet(1))
+    with caplog.at_level("DEBUG"):
+        async with asyncio.timeout(3):
+            await run_session(h, session, receive)  # ne lève rien
+    assert h.count() == 0 and rx.virtual_clients == 0
+    assert not [r for r in caplog.records if r.levelno >= 30]
+
+
+def test_ticket_masked_in_uvicorn_logs():
+    import logging
+
+    record = logging.LogRecord(
+        "uvicorn.error", logging.INFO, __file__, 1, '%s - "WebSocket %s" [accepted]',
+        ("127.0.0.1:5000", "/web/ws?ticket=abcDEF_123-xyz&x=1"), None,
+    )  # fmt: skip
+    assert TicketFilter().filter(record) is True
+    assert record.getMessage() == '127.0.0.1:5000 - "WebSocket /web/ws?ticket=***&x=1" [accepted]'

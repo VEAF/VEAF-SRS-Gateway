@@ -320,6 +320,7 @@ async def test_web_client_as_virtual_client(stack):
     await rx.conn.wait_connected(10)
     assert rx.coalition_security is True  # lu dans le SYNC du serveur (--coalitionSecurity true)
     gateway.web.declare_delay_s = 0.05
+    gateway.web.redeclare_min_s = 0.0
     token, _ = gateway.web.issue_ticket(user="42", nickname="Zip", srs_port=port, transmit=True, guard=False,
                                         tx_per_minute=0, client="site")  # fmt: skip
     sock = FakeSocket()

@@ -397,12 +397,14 @@ Clé d'un client listé dans `[web] ticket_clients` (défaut : `site`) ; un autr
 - `nickname` : pseudo, nettoyé (caractères de contrôle retirés, longueur bornée par `max_name_chars` avec le préfixe).
 - `transmit` : droit d'émettre ; `guard` : droit d'émettre sur les fréquences de garde (`guard_frequencies_mhz`, 243.0 et 121.5) ; `tx_per_minute` : émissions par minute, 0 sans limite.
 - Réponse 201 : `{"ticket": "…", "expires_in": 60, "callsign": "WEB Zip"}`.
-  Le ticket sert une fois, dans les `ticket_ttl_s` secondes ; il n'apparaît dans aucun journal.
+  Le ticket sert une fois, dans les `ticket_ttl_s` secondes.
+  Il n'apparaît dans aucun journal de la passerelle : un filtre masque `ticket=…` dans les lignes d'uvicorn (« "WebSocket /web/ws?ticket=***" [accepted] »).
+  Le relais devant la passerelle (le nginx du site) doit faire de même : pas de journal d'accès sur ce chemin, et attention au journal d'erreurs, qui cite la requête quand la passerelle ne répond pas.
 - Refus : 400 (champ invalide), 404 (serveur inconnu), 503 (serveur sans réception), 429 (plus de place : `max_sessions` au total ou `max_sessions_per_server` sur ce serveur ; la session que l'utilisateur remplacerait ne compte pas).
 
 ### `POST /web/kick` et `GET /web/sessions`
 
-Même règle de clé que les tickets.
+Même règle de clé que les tickets : un client absent de `ticket_clients` reçoit 403, sur les deux routes.
 
 - `POST /web/kick` `{"user": "42"}` ferme les sessions de l'utilisateur (code 4410) et annule ses tickets pas encore utilisés ; réponse `{"closed": n}`.
   Le site l'appelle quand il bannit quelqu'un de la radio.
@@ -470,8 +472,21 @@ Trames binaires (petit-boutiste) :
 - Déclarés par `GATEWAY_CLIENT_FULL_UPDATE` sur la connexion d'écoute du serveur, retirés par `GATEWAY_CLIENT_DISCONNECT` ; le serveur les retire aussi quand la connexion d'écoute tombe, et la passerelle les redéclare à la reconnexion.
 - Mesuré contre SRS 2.4.1.0 : un `FULL_UPDATE` sur un GUID déjà connu ne change pas ses radios.
   Pour un nouveau réglage, la passerelle retire le client virtuel puis le redéclare, 0,5 s après le dernier `tune`, jamais pendant une émission.
+- Chaque redéclaration est diffusée à tous les pilotes du serveur (le client disparaît puis revient dans leur liste).
+  Elle a donc lieu au plus une fois toutes les 5 s par session (`REDECLARE_MIN_S`) : les `tune` faits entre-temps sont regroupés, et la redéclaration suivante porte le dernier réglage.
+  Le navigateur reçoit `tuned` tout de suite et entend ses nouvelles fréquences tout de suite ; seuls les pilotes voient le changement jusqu'à 5 s plus tard.
+  Choix fait plutôt qu'un plafond de `tune` par minute : aucun réglage n'est refusé, et la liste des pilotes ne peut pas clignoter plus vite.
 - Les pilotes le voient dans la liste des clients, sous « WEB <pseudo> », dans la coalition choisie.
 - Ses GUID ne sont **pas** dans `own_guids` (contrairement à ce que prévoyait la note de l'interface interne) : un utilisateur web qui parle apparaît dans `/activity` et rend la fréquence occupée pour `busy`, comme un pilote.
+
+### Limites connues
+
+- **Coalition libre** : voir « Écoute » ; sans effet tant que `COALITION_AUDIO_SECURITY` est coupée (vérifié sur les 6 serveurs VEAF le 2026-12-07).
+- **Mute perdu à la redéclaration** : un admin SRS qui coupe le micro d'un client web (mute serveur) le perd quand la passerelle redéclare ce client après un nouveau réglage, puisque c'est un client neuf pour le serveur.
+  Parade côté site : le bannissement radio, qui ferme la session (`/web/kick`).
+- **Client fantôme** : si la session se ferme pendant une déclaration en cours (`declare_virtual`), le serveur peut garder le client virtuel déclaré juste après le retrait.
+  Il disparaît quand la connexion d'écoute se reconnecte (le serveur retire alors tous ses clients virtuels) ; pas de nettoyage plus fin pour l'instant.
+- **Navigateur fermé brutalement** : un envoi en cours lève une exception de déconnexion ; la session se termine en silence (journal en DEBUG), sans « Exception in ASGI application ».
 
 ### Réglages `[web]`
 

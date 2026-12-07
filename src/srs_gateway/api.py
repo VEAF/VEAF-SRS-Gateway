@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hmac
 import json
@@ -22,7 +23,7 @@ from .gateway import Gateway, ServerLink
 from .protocol import Modulation, Position
 from .transmitter import Message, QueueFull
 from .tts import VoiceError
-from .web import WebError, run_session
+from .web import DISCONNECTED, WebError, run_session
 
 log = logging.getLogger(__name__)
 
@@ -356,7 +357,8 @@ def create_app(gateway: Gateway) -> FastAPI:
         return {"closed": await web.kick(req.user)}
 
     @app.get("/web/sessions", dependencies=[Depends(check_key)])
-    async def web_sessions(srs_port: int | None = None):
+    async def web_sessions(request: Request, srs_port: int | None = None):
+        require_ticket_client(request)
         return {
             "sessions": [
                 s.as_dict()
@@ -375,8 +377,9 @@ def create_app(gateway: Gateway) -> FastAPI:
             session = await web.open(ticket, websocket)
         except WebError as e:
             log.info("Client web refusé : %s", e)
-            await websocket.send_json({"type": "error", "message": str(e)})
-            await websocket.close(e.close_code, str(e)[:120])
+            with contextlib.suppress(*DISCONNECTED):
+                await websocket.send_json({"type": "error", "message": str(e)})
+                await websocket.close(e.close_code, str(e)[:120])
             return
         await run_session(web, session, websocket.receive)
 

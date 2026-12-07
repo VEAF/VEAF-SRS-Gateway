@@ -14,6 +14,7 @@ from .config import ConfigError, load_settings
 from .gateway import Gateway
 from .opus import OpusError, load_library
 from .tts import PcmCache, TtsEngine, VoiceError
+from .web import uvicorn_log_config
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -55,6 +56,7 @@ def main(argv: list[str] | None = None) -> int:
         log_level=settings.log_level.lower(),
         proxy_headers=True,
         ws="websockets-sansio",  # client web (étape c)
+        log_config=uvicorn_log_config(),  # le ticket du client web ne va pas dans les journaux
     )
     return 0
 

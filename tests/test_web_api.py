@@ -16,7 +16,7 @@ from srs_gateway.api import create_app
 from srs_gateway.config import ApiClient, ServerConfig, Settings, WebConfig
 from srs_gateway.gateway import Gateway
 from srs_gateway.protocol import MsgType, VoicePacket, short_guid
-from srs_gateway.web import DOWN_HEADER, FRAME_VOICE, UP_HEADER
+from srs_gateway.web import DOWN_HEADER, FRAME_VOICE, UP_HEADER, uvicorn_log_config
 
 BOT_KEY = "cle-du-bot-0123456789"
 SITE_KEY = "cle-du-site-9876543210"
@@ -34,6 +34,7 @@ async def stack(fake_srs, opus_lib):
     )
     gateway = Gateway(settings, FakeTts(), opus_lib, timing=FAST, settle_s=0.01)
     gateway.web.declare_delay_s = 0.01
+    gateway.web.redeclare_min_s = 0.0
     await gateway.start()
     await gateway.links[fake_srs.port].receiver.conn.wait_connected(2)
     app = create_app(gateway)
@@ -120,6 +121,8 @@ async def test_kick_and_sessions_need_the_site(stack):
     assert r.status_code == 403
     r = await client.post("/web/kick", json={"user": "42"}, headers=SITE)
     assert r.json() == {"closed": 0}
+    r = await client.get("/web/sessions", headers={"X-API-Key": BOT_KEY})
+    assert r.status_code == 403
     r = await client.get("/web/sessions", headers=SITE)
     assert r.json() == {"sessions": [], "max_sessions": 2, "max_sessions_per_server": 1}
 
@@ -210,3 +213,26 @@ async def test_websocket_closes_on_garbage_and_frees_the_place(stack):
         while gateway.web.count():
             await asyncio.sleep(0.01)
     assert gateway.links[srs.port].receiver.virtual_clients == 0
+
+
+async def test_ticket_not_in_uvicorn_logs(stack, capsys):
+    """Un uvicorn lancé comme `__main__` (journaux en INFO) écrit l'ouverture du WebSocket sans le ticket."""
+    client, gateway, srs, _ = stack
+    config = uvicorn.Config(
+        create_app(gateway), host="127.0.0.1", port=0, lifespan="off", log_level="info",
+        ws="websockets-sansio", log_config=uvicorn_log_config(),
+    )  # fmt: skip
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    async with asyncio.timeout(5):
+        while not server.started:
+            await asyncio.sleep(0.01)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    token = await get_ticket(client, srs.port)
+    async with websockets.connect(f"ws://127.0.0.1:{port}/web/ws?ticket={token}") as ws:
+        await recv_json(ws, "hello")
+    server.should_exit = True
+    await task
+    err = capsys.readouterr().err
+    assert "/web/ws?ticket=***" in err
+    assert token not in err

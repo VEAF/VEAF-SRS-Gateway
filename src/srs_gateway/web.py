@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import json
 import logging
 import re
@@ -26,6 +27,8 @@ from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Protocol
+
+from starlette.websockets import WebSocketDisconnect, WebSocketDisconnected
 
 from .config import WebConfig
 from .protocol import (
@@ -61,6 +64,38 @@ CLOSE_SHUTDOWN = 1001
 TX_GAP_S = 0.3  # silence montant qui termine une émission (comme la fermeture d'une transmission)
 TX_BURST = 10  # trames d'avance tolérées au-delà de 25 par seconde (à-coups du réseau)
 DEDUP_SIZE = 512  # (GUID d'origine, n° de paquet) déjà relayés, par session
+# Chaque redéclaration (retrait puis déclaration) est diffusée à tous les pilotes du serveur : au plus une
+# toutes les 5 s par session ; les réglages faits entre-temps partent ensemble dans la suivante.
+REDECLARE_MIN_S = 5.0
+
+# Le navigateur quitte sans prévenir : un envoi en cours lève l'une de ces exceptions.
+DISCONNECTED = (WebSocketDisconnect, WebSocketDisconnected, OSError)
+
+_TICKET_IN_URL = re.compile(r"(ticket=)[^&\s\"']+")
+
+
+class TicketFilter(logging.Filter):
+    """Masque le ticket des URL dans les journaux d'uvicorn (« "WebSocket /web/ws?ticket=…" [accepted] »)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        if "ticket=" in message:
+            record.msg = _TICKET_IN_URL.sub(r"\1***", message)
+            record.args = None
+        return True
+
+
+def uvicorn_log_config() -> dict:
+    """Configuration de journaux d'uvicorn, avec `TicketFilter` sur tous ses handlers."""
+
+    from uvicorn.config import LOGGING_CONFIG
+
+    config = copy.deepcopy(LOGGING_CONFIG)
+    config.setdefault("filters", {})["ticket"] = {"()": TicketFilter}
+    for handler in config["handlers"].values():
+        handler.setdefault("filters", []).append("ticket")
+    return config
+
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
 _USER_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
@@ -210,6 +245,7 @@ class WebSession:
         self._tokens = float(TX_BURST)
         self._tokens_at = clock()
         self._declare_task: asyncio.Task | None = None
+        self._declared_at = -REDECLARE_MIN_S  # horloge de la dernière déclaration
         self._closed = False
 
     # ------------------------------------------------------------------ cycle de vie
@@ -226,6 +262,7 @@ class WebSession:
 
     async def start(self) -> None:
         await self.receiver.declare_virtual(self.state())
+        self._declared_at = self._clock()
         await self.send_json(
             {
                 "type": "hello",
@@ -367,10 +404,13 @@ class WebSession:
 
     async def _declare_later(self, delay: float) -> None:
         await asyncio.sleep(delay)
+        # Pas plus d'une redéclaration par `redeclare_min_s` : la liste des pilotes ne clignote pas.
+        await asyncio.sleep(max(0.0, self._declared_at + self.hub.redeclare_min_s - self._clock()))
         # Pas pendant qu'il parle : le retrait du client virtuel coupe sa voix chez les pilotes.
         while self._tx is not None and not self._closed:  # noqa: ASYNC110 (fin d'émission sans événement)
             await asyncio.sleep(0.2)
         if not self._closed:
+            self._declared_at = self._clock()
             await self.receiver.declare_virtual(self.state())
 
     # ------------------------------------------------------------------ montée
@@ -507,6 +547,7 @@ class WebHub:
     receivers: dict[int, ServerReceiver | None]  # srs_port → réception (None : coupée)
     max_name_chars: int = 64
     declare_delay_s: float = 0.5
+    redeclare_min_s: float = REDECLARE_MIN_S
     tickets: TicketStore = field(init=False)
     sessions: dict[str, WebSession] = field(init=False, default_factory=dict)  # utilisateur → session
 
@@ -651,6 +692,9 @@ async def run_session(
         with contextlib.suppress(Exception):
             await session.send_json({"type": "error", "message": str(e)})
             await session.socket.close(e.close_code, str(e)[:120])
+    except DISCONNECTED as e:
+        # Fermeture brutale du navigateur pendant un envoi : fin ordinaire de la session, pas une erreur.
+        log.debug("Client web %s parti pendant un envoi : %r", session.callsign, e)
     finally:
         for task in tasks:
             task.cancel()
