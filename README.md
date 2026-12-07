@@ -34,13 +34,14 @@ Licence : GPL-3.0 (voir `LICENSE`).
 | Voix par défaut | `fr_FR-siwis-medium` (Piper) | Les messages de VEAF sont en français, et la règle « parler radio » ne s'applique qu'aux voix françaises. Celle du spike S1. |
 | Voix anglaise | `en_GB-cori-medium` | Le défaut de l'exe actuel (`en-GB`, voix féminine). Cori est une voix féminine britannique de qualité medium, entraînée sur des enregistrements LibriVox du domaine public (jeu de données Hi-Fi TTS, licence CC BY 4.0). Choisie par `voice`. |
 | Rééchantillonnage | Filtre polyphase à sinus cardinal fenêtré, en NumPy | Piper sort du 22 050 Hz, SRS veut du 16 kHz. Même méthode que `scipy.signal.resample_poly`, sans ajouter SciPy. Écart à une sinusoïde idéale < 1 %, repliement atténué de plus de 40 dB (tests). |
-| Décodage MP3/OGG | `ffmpeg` du système | Paquet Debian compilé pour le x86-64 de base : sûr sur le CPU kvm64 de docker2, contrairement à une roue pip dont on ne connaît pas les options de compilation. Décode MP3, Vorbis et Opus, et rééchantillonne en 16 kHz mono en un seul passage. Le format est imposé (`-f mp3` ou `-f ogg`) d'après les premiers octets : ffmpeg ne devine aucun autre format. |
+| Décodage MP3/OGG | `ffmpeg` du système | Paquet Debian compilé pour le x86-64 de base : sûr sur tout CPU x86-64, contrairement à une roue pip dont on ne connaît pas les options de compilation. Décode MP3, Vorbis et Opus, et rééchantillonne en 16 kHz mono en un seul passage. Le format est imposé (`-f mp3` ou `-f ogg`) d'après les premiers octets : ffmpeg ne devine aucun autre format. |
 | Opus | `libopus0` du système, par ctypes | Même réglage que SRS : 16 kHz, mono, mode VoIP, trames de 40 ms. |
 
-### Versions figées et CPU kvm64
+### Versions figées et CPU de docker2
 
-Le CPU virtuel de docker2 est un `kvm64` : ni SSE4 ni AVX.
-**NumPy 2.4 refuse de démarrer** sur ce CPU (il exige x86-64-v2) ; NumPy 2.3 marche (mesure S1 bis, `docs/ETUDE.md` §10).
+Depuis le 2026-12-07, la VM docker2 expose le CPU de l'hôte, un i9-9900K : SSE4.2, AVX, AVX2 et FMA (passage fait par Mitch).
+Avant, c'était un `kvm64` générique, sans SSE4 ni AVX, sur lequel **NumPy 2.4 refusait de démarrer** (il exige x86-64-v2) : d'où NumPy 2.3 (mesure S1 bis, `docs/ETUDE.md` §10).
+La contrainte NumPy < 2.4 ne vient donc plus du CPU. Les versions restent figées telles quelles ; les monter est un changement à part, à vérifier au premier lancement sur docker2.
 Les versions exactes sont figées dans `requirements.lock` (image) et `requirements-dev.lock` (tests), générés par :
 
 ```powershell
@@ -51,8 +52,7 @@ uv pip compile pyproject.toml --python-version 3.12 --python-platform x86_64-man
 uv pip compile pyproject.toml --extra dev --python-version 3.12 --python-platform x86_64-manylinux_2_28 --no-header -o requirements-dev.lock
 ```
 
-Ne pas monter NumPy en 2.4 ni plus tant que docker2 reste en `kvm64`.
-Les autres versions (onnxruntime 1.32.0 notamment) sont celles du jour ; leur démarrage sur kvm64 se vérifie au premier lancement sur docker2 (voir « Déploiement »).
+Les versions (onnxruntime 1.32.0 notamment) sont celles du jour ; leur démarrage se vérifie au premier lancement sur docker2 (voir « Déploiement »).
 
 ## Configuration
 
@@ -205,7 +205,7 @@ Ni la clé ni l'adresse IP ne vont dans le dépôt.
 Dans le dossier du compose sur docker2 :
 
 1. Construire l'image : `docker compose build`.
-2. Vérifier qu'elle démarre sur le CPU kvm64 (NumPy, onnxruntime, libopus) :
+2. Vérifier qu'elle démarre sur le CPU de docker2 (NumPy, onnxruntime, libopus) :
    `docker compose run --rm srs-gateway python -c "import numpy, onnxruntime, piper_tts; from srs_gateway.opus import load_library; load_library(); print('ok')"`.
 3. Télécharger les voix dans le volume :
    `docker compose run --rm srs-gateway python -m piper_tts.download_voices --download-dir /data/voices en_GB-cori-medium fr_FR-siwis-medium`.
