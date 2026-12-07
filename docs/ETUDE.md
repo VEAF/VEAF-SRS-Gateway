@@ -513,7 +513,7 @@ Aucun spike n'a été lancé : chacun demande un téléchargement ou une action 
 
 ## Inconnues restantes
 
-1. Pas de GPU (David, 2026-12-07). Reste inconnue : la répartition des cœurs physiques entre la VM DCS et docker2 sur l'hyperviseur (réservés ou partagés).
+1. Pas de GPU (David, 2026-12-07). Les vCPU des VM sont probablement partagés sur l'hyperviseur (David, 2026-12-07, à confirmer) : une charge lourde sur docker2 prend alors du CPU à DCS.
 2. Le temps et la qualité réels de la STT en français radio (S2).
 3. La prise en charge d'Opus par WebCodecs dans Firefox et Safari (S3).
 4. La première release SRS qui contient les clients virtuels du mode Gateway (déduite des dates : 2.3.4.0).
@@ -557,7 +557,8 @@ Quand elle reviendra :
 - CPU de docker2 : rien à acheter ; risque de prendre du CPU à DCS si l'hyperviseur partage les cœurs.
 - Machine séparée (hors de cet hyperviseur) : isole la charge ; coût d'une machine.
 - API cloud : aucune charge chez nous ; voix des membres envoyée à un tiers, coût à la minute.
-Reco : décider à ce moment-là, après la mesure S2.
+Cœurs probablement partagés (David, 2026-12-07) : la STT sur docker2 prendrait du CPU à DCS.
+Reco : ne pas la mettre sur docker2 ; choisir entre machine séparée et API cloud quand elle reviendra, après la mesure S2.
 
 **D7 — Autoriser les spikes.**
 - S1 sur la fréquence de test 108.00 d'un serveur live (écho à l'émetteur seul, personne n'entend) ou sur un serveur SRS local téléchargé.
