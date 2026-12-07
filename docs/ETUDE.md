@@ -1,7 +1,7 @@
 # Étude — passerelle SRS VEAF
 
 Date : 2026-12-07.
-Statut : étude, rien n'est implémenté.
+Statut : étude. L'étape (a) est implémentée ; ses écarts avec l'étude sont au §11.
 Nom de travail du projet : `VEAF-SRS-Gateway` (voir décision D1).
 
 ## 0. Résumé
@@ -577,6 +577,26 @@ Parades, de la plus efficace à la plus simple :
 ### Spikes restants (non lancés)
 - **S2 — STT.** Télécharger `faster-whisper` et les modèles `small` et `medium` (quelques centaines de Mo) ; mesurer le temps et la qualité sur des transmissions VEAF réelles, sur une machine comparable à celle des serveurs.
 - **S3 — Navigateur.** Page jetable : encoder et décoder de l'Opus 16 kHz en trames de 40 ms avec WebCodecs sur Chrome, Firefox et Safari.
+
+---
+
+## 11. Implémentation de l'étape (a) : ce qui s'écarte de l'étude
+
+Date : 2026-12-07. Code dans `src/srs_gateway/`, API dans `docs/API.md`.
+
+1. **Un message à la fois par serveur SRS**, pas une file par fréquence.
+   Un client SRS qui reçoit a un seul décodeur Opus et un seul tampon de gigue par GUID émetteur (`DCS-SR-Client/Audio/Managers/AudioManager.cs`, `_clientsBufferedAudio[OriginalClientGuid]`), et le tampon range les trames par numéro de paquet (`Common/Audio/Providers/JitterBufferProviderInterface.cs`).
+   La passerelle n'a qu'un GUID par serveur : deux émissions simultanées sur deux fréquences mêleraient le son ou feraient des trous de numérotation.
+   Effet : un long message retarde un message sur une autre fréquence du même serveur.
+   Parade future : un client virtuel du mode Gateway par émission (étape c).
+2. **Annonce de l'émetteur** : avant chaque message, la passerelle envoie un `RADIO_UPDATE` avec le nom, la coalition, la position et la radio 1 réglée sur la première fréquence, comme l'exe ; elle revient ensuite à son état de repos (« VEAF Passerelle », coalition 0, radios coupées).
+3. **Voix par défaut** : `en_GB-cori-medium` (féminine, britannique, CC BY 4.0), pour rester proche du défaut de l'exe (`en-GB`, féminine).
+4. **Décodage MP3/OGG par `ffmpeg` de Debian**, pas par une bibliothèque Python : le paquet Debian est compilé pour le x86-64 de base, donc sûr sur kvm64.
+5. **Rééchantillonnage** par un filtre polyphase écrit en NumPy, sans SciPy.
+6. **Synthèse du message entier avant émission**, pas phrase par phrase : sur kvm64, Piper produit à peu près une seconde de voix par seconde de CPU (S1 bis) ; émettre pendant la synthèse ferait des trous au milieu des messages. Le message part donc avec un retard de l'ordre de sa durée sur docker2 (estimation, à mesurer), nul quand il est en cache.
+7. **Pas de service Windows** (point 6 de l'étape a au §9) : la passerelle tourne en conteneur sur docker2 (§8).
+
+Résultat du test d'intégration contre un serveur SRS 2.4.1.0 local (sécurité par coalition activée, Piper `en_GB-cori-medium`) : un récepteur bleu entend toutes les trames émises, un rouge aucune, la numérotation est continue, le nom du message apparaît dans l'annuaire puis revient à « VEAF Passerelle », et deux messages sur 251.0 et 124.0 passent l'un après l'autre sans se mêler.
 
 ---
 

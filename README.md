@@ -1,9 +1,148 @@
 # VEAF-SRS-Gateway
 
-Passerelle SRS persistante pour les serveurs DCS de la VEAF : synthèse vocale vers SRS, écoute et transcription, client SRS dans le navigateur.
+Passerelle SRS persistante pour les serveurs DCS de la VEAF.
 
-Statut : étude. Voir [docs/ETUDE.md](docs/ETUDE.md).
+Elle remplace l'appel à `DCS-SR-ExternalAudio.exe` que font les missions à chaque message : un service tient une connexion par serveur SRS et y parle par synthèse vocale (Piper) ou en lisant un fichier MP3/OGG.
+Plus de fenêtre ni de process par message, plus de texte qui passe par le shell.
+
+Statut : étape (a), « parler », implémentée. L'écoute et le client web viendront ensuite.
+L'étude complète est dans [docs/ETUDE.md](docs/ETUDE.md), l'API dans [docs/API.md](docs/API.md).
 
 Licence : GPL-3.0 (voir `LICENSE`).
 
-Rien n'est implémenté. Le dossier `spikes/` contient des scripts de preuve de concept jetables.
+## Ce que fait le service
+
+- Une connexion persistante par serveur SRS de la configuration : synchro TCP, voix UDP, `PING` TCP toutes les 30 s, ping UDP toutes les 15 s, reconnexion automatique avec une attente qui double jusqu'à 60 s.
+- Au repos, la passerelle apparaît dans SRS sous le nom « VEAF Passerelle », coalition 0, sans radio.
+  Pendant un message, elle prend le nom, la coalition et la position du message.
+- Un message à la fois par serveur SRS, trames Opus de 40 ms calées sur l'horloge, numéros de paquet croissants.
+  Pourquoi pas une file par fréquence : voir [docs/API.md](docs/API.md), « Sens de `queued` ».
+- Synthèse Piper sur un seul thread, cache disque des messages déjà dits (même texte, même voix).
+- API HTTP : `POST /say`, `POST /play`, `GET /health`, avec une clé en en-tête `X-API-Key`.
+
+## Choix techniques
+
+| Sujet | Choix | Raison |
+|---|---|---|
+| Voix par défaut | `en_GB-cori-medium` (Piper) | L'exe actuel parle en `en-GB`, voix féminine, par défaut. Cori est une voix féminine britannique de qualité medium, entraînée sur des enregistrements LibriVox du domaine public (jeu de données Hi-Fi TTS, licence CC BY 4.0). |
+| Voix française | `fr_FR-siwis-medium` | Celle du spike S1. |
+| Rééchantillonnage | Filtre polyphase à sinus cardinal fenêtré, en NumPy | Piper sort du 22 050 Hz, SRS veut du 16 kHz. Même méthode que `scipy.signal.resample_poly`, sans ajouter SciPy. Écart à une sinusoïde idéale < 1 %, repliement atténué de plus de 40 dB (tests). |
+| Décodage MP3/OGG | `ffmpeg` du système | Paquet Debian compilé pour le x86-64 de base : sûr sur le CPU kvm64 de docker2, contrairement à une roue pip dont on ne connaît pas les options de compilation. Décode MP3, Vorbis et Opus, et rééchantillonne en 16 kHz mono en un seul passage. Le format est imposé (`-f mp3` ou `-f ogg`) d'après les premiers octets : ffmpeg ne devine aucun autre format. |
+| Opus | `libopus0` du système, par ctypes | Même réglage que SRS : 16 kHz, mono, mode VoIP, trames de 40 ms. |
+
+### Versions figées et CPU kvm64
+
+Le CPU virtuel de docker2 est un `kvm64` : ni SSE4 ni AVX.
+**NumPy 2.4 refuse de démarrer** sur ce CPU (il exige x86-64-v2) ; NumPy 2.3 marche (mesure S1 bis, `docs/ETUDE.md` §10).
+Les versions exactes sont figées dans `requirements.lock` (image) et `requirements-dev.lock` (tests), générés par :
+
+```powershell
+uv pip compile pyproject.toml --python-version 3.12 --python-platform x86_64-manylinux_2_28 --no-header -o requirements.lock
+```
+
+```powershell
+uv pip compile pyproject.toml --extra dev --python-version 3.12 --python-platform x86_64-manylinux_2_28 --no-header -o requirements-dev.lock
+```
+
+Ne pas monter NumPy en 2.4 ni plus tant que docker2 reste en `kvm64`.
+Les autres versions (onnxruntime 1.32.0 notamment) sont celles du jour ; leur démarrage sur kvm64 se vérifie au premier lancement sur docker2 (voir « Déploiement »).
+
+## Configuration
+
+Copier `config.example.toml` en `config.toml` (hors git) et l'adapter.
+Le fichier est cherché dans cet ordre : option `--config`, variable `SRS_GATEWAY_CONFIG`, `./config.toml`.
+
+La clé d'API n'est jamais dans le fichier ni dans le dépôt :
+
+- variable d'environnement `SRS_GATEWAY_API_KEY` (prioritaire) ;
+- ou `api_key_file` dans `[gateway]` : un fichier qui ne contient que la clé.
+
+La clé fait au moins 16 caractères. Pour en générer une :
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Les voix Piper (`<voix>.onnx` et `<voix>.onnx.json`) vont dans `voices_dir`.
+Une voix listée dans `allowed_voices` mais absente du disque est ignorée, avec un avertissement ; la voix par défaut doit être là, sinon le service ne démarre pas.
+
+## Lancement local (Windows)
+
+Prérequis : Python 3.12, [uv](https://docs.astral.sh/uv/), `ffmpeg` dans le `PATH`, et `opus.dll` (dans le dossier `ExternalAudio` du zip de la release SRS).
+
+1. Créer l'environnement :
+
+   ```powershell
+   uv venv --python 3.12 .venv
+   ```
+
+   ```powershell
+   uv pip install --python .venv -r requirements-dev.lock
+   ```
+
+   ```powershell
+   uv pip install --python .venv --no-deps -e .
+   ```
+
+2. Télécharger les voix :
+
+   ```powershell
+   .venv\Scripts\python -m piper_tts.download_voices --download-dir voices en_GB-cori-medium fr_FR-siwis-medium
+   ```
+
+3. Écrire `config.toml` (depuis `config.example.toml`) avec `voices_dir = "voices"`, `cache_dir = "cache"`, et sous `[opus]` le chemin de `opus.dll`.
+
+4. Lancer :
+
+   ```powershell
+   $env:SRS_GATEWAY_API_KEY = "<la clé>"; .venv\Scripts\srs-gateway --config config.toml
+   ```
+
+5. Essayer avec un serveur SRS **local** déclaré dans `config.toml` (`host = "127.0.0.1"`, `srs_port = 5002`), sur sa fréquence de test 108.0 (écho à l'émetteur seul) :
+
+   ```powershell
+   Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8080/say -Headers @{ "X-API-Key" = $env:SRS_GATEWAY_API_KEY } -ContentType "application/json" -Body '{"srs_port": 5002, "frequencies": [108.0], "text": "Radio check"}'
+   ```
+
+## Tests
+
+```powershell
+$env:OPUS_LIBRARY = "<chemin>\opus.dll"; .venv\Scripts\python -m pytest -q
+```
+
+- Sans `OPUS_LIBRARY`, les tests cherchent la libopus du système (c'est le cas sous Linux et en CI).
+- Les tests de synthèse réelle demandent les voix dans `voices/` (ou `SRS_GATEWAY_VOICES_DIR`) ; sans elles, ils sont sautés.
+- Le test d'intégration lance un vrai serveur SRS 2.4.1.0 sur `127.0.0.1:5998` et vérifie qu'un pilote bleu entend la passerelle, qu'un pilote rouge ne l'entend pas (sécurité par coalition), et que deux messages ne se mêlent pas.
+  Il est sauté sans `SRS_SERVER_EXE` :
+
+  ```powershell
+  $env:SRS_SERVER_EXE = "<chemin>\SRS-Server-Commandline.exe"; .venv\Scripts\python -m pytest -q tests\test_integration_srs.py
+  ```
+
+- Lint : `.venv\Scripts\ruff check .` et `.venv\Scripts\ruff format --check .`
+
+La CI GitHub Actions lance le lint, tous les tests (voix téléchargées et mises en cache) et la construction de l'image Docker.
+
+## Déploiement prévu sur docker2
+
+Rien n'est déployé par ce dépôt. Le déploiement est fait par la session ou la personne qui pilote l'étape (a).
+
+`Dockerfile` : base `python:3.12-slim`, `libopus0` et `ffmpeg` de Debian, versions figées, utilisateur sans droits.
+`docker-compose.yml` : exemple pour docker2.
+
+- Port HTTP interne `8080`, publié sur `127.0.0.1:8090` : seul le proxy HTTPS (Caddy) de docker2 doit l'atteindre, filtré sur l'adresse de la machine DCS (`docs/ETUDE.md` §8.2).
+- Volume `/data` : voix (`/data/voices`) et cache (`/data/cache`).
+- `config.toml` monté en lecture seule sur `/config/config.toml` ; clé dans un fichier `.env` à côté du compose (hors git).
+- Bornes : 1 CPU, 1 Go de mémoire. Mesure locale : environ 460 Mo avec les deux voix chargées.
+
+Étapes, dans le dossier du compose sur docker2 :
+
+1. Construire l'image : `docker compose build`.
+2. Vérifier qu'elle démarre sur le CPU kvm64 (NumPy, onnxruntime, libopus) :
+   `docker compose run --rm srs-gateway python -c "import numpy, onnxruntime, piper_tts; from srs_gateway.opus import load_library; load_library(); print('ok')"`.
+3. Télécharger les voix dans le volume :
+   `docker compose run --rm srs-gateway python -m piper_tts.download_voices --download-dir /data/voices en_GB-cori-medium fr_FR-siwis-medium`.
+4. Démarrer : `docker compose up -d`, puis contrôler `GET /health` avec la clé.
+5. Premier essai réel sur la fréquence de test 108.0 d'un serveur (écho à l'émetteur seul, personne d'autre n'entend).
+
+Le dossier `spikes/` contient les scripts de preuve de concept jetables de l'étude.
