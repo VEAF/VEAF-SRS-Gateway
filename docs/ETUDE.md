@@ -17,7 +17,8 @@ Ce que la lecture du code de SRS 2.4.1.0 change par rapport à l'idée de dépar
 4. Le mot de passe EAM ne sert pas à la passerelle : le serveur croit la coalition que le client déclare, et la sécurité par coalition est désactivée sur les 6 serveurs VEAF.
 5. Un projet existant fait déjà SRS + STT + TTS : **SkyEye** (Go, MIT, actif). Il sert de référence et de mesure, pas forcément de base.
 
-Reco assumée : un **service Python autonome** (asyncio + FastAPI), installé sur la machine des serveurs DCS, avec une connexion SRS par serveur en mode Gateway, la TTS par **Piper** et la STT par **faster-whisper** dans un process séparé.
+Reco assumée : un **service Python autonome** (asyncio + FastAPI), en conteneur sur **docker2** (à côté du site), avec une connexion SRS par serveur en mode Gateway et la TTS par **Piper**.
+La STT (faster-whisper) est **reportée** : c'est la seule brique lourde, et les serveurs n'ont pas de GPU (§6, §8).
 Le détail et les alternatives sont au §5 ; les décisions à prendre sont dans la conclusion.
 
 ## Sources lues
@@ -406,20 +407,29 @@ Compatibilité navigateurs : WebCodecs avec Opus est disponible dans Chrome et E
 
 ### 8.1 Où
 
-Reco : **la passerelle sur la machine des serveurs DCS**.
+Décision de David (2026-12-07) : ménager la machine DCS, déjà chargée. Pas de GPU sur les serveurs.
 
-- Elle parle à SRS par `127.0.0.1`, comme l'exe aujourd'hui : aucun port à ouvrir, aucune latence réseau.
-- Le relais et la TTS consomment peu.
-- Le pont avec DCSServerBot est local.
+Reco : **la passerelle sur docker2** (VM Debian du même hyperviseur, qui héberge déjà le site et la base du bot).
 
-Exception : la **STT**. Elle tourne dans un process séparé, qui peut rester sur la machine DCS si la mesure (S2) le permet, avec des cœurs réservés, ou partir sur une autre machine.
-Ce worker reçoit les transmissions par le réseau ; la passerelle ne bouge pas.
+- La passerelle est un client SRS comme un autre : elle rejoint `srs.veaf.org` sur les ports 5002 à 5502, ouverts à tous en TCP et UDP (`VEAF-Servers/docs/PARE-FEU.md`). Aucun port à ouvrir sur la machine DCS.
+- L'exe actuel ne sait parler qu'à `127.0.0.1` ; notre client n'a pas cette limite.
+- Elle est à côté du backend du site : utile pour (b) et (c).
+- Linux convient : Piper, Opus et faster-whisper y tournent. Seule l'option SAPI (voix Windows) disparaît.
+- Le pont depuis le bot devient un appel HTTPS de la machine DCS vers docker2, avec une clé, comme le site appelle déjà le bot dans l'autre sens.
+
+Charge restant sur la machine DCS : le serveur SRS route les paquets vers un client de plus par serveur, ce qu'il fait déjà pour chaque pilote.
+
+Réserve : docker2 partage l'hyperviseur avec la VM DCS.
+Si les cœurs physiques ne sont pas réservés à chaque VM, une charge lourde sur docker2 prend quand même du CPU à DCS.
+Ça ne compte pas pour le relais et la TTS (légers), mais ça compte pour la STT : voir §6.3.
+
+La **STT** est reportée. Si elle revient, ce sera dans un process séparé, sur une machine dont les cœurs ne sont pas partagés avec DCS, ou par une API externe (voir D6).
 
 ### 8.2 Exposition
 
 | Point d'accès | Qui l'appelle | Exposition |
 |---|---|---|
-| `POST /say`, `POST /play` | Plugin du bot, en local | `127.0.0.1` seulement, ou derrière Caddy avec clé si un autre outil en a besoin |
+| `POST /say`, `POST /play` | Plugin du bot, depuis la machine DCS | HTTPS sur docker2, avec clé ; filtré sur l'adresse de la machine DCS |
 | Journal des transcriptions (lecture) | Backend du site | Derrière Caddy, avec clé d'API, comme la RestAPI de DCSServerBot |
 | WebSocket du client web | Navigateurs des membres | Derrière Caddy en `wss://`, avec le jeton du site |
 
@@ -451,7 +461,10 @@ Contenu :
 Charge : 6 à 10 jours.
 Gain immédiat : plus de fenêtre CMD, plus de process lancé par message, plus de texte qui passe par le shell.
 
-### Étape b — Écouter et transcrire
+Ordre retenu après la décision du 2026-12-07 : a, puis c, puis b plus tard (STT reportée).
+L'écoute brute en mode Gateway, sans transcription, est légère : elle arrive avec c.
+
+### Étape b — Écouter et transcrire (reportée)
 
 Contenu :
 
@@ -500,12 +513,12 @@ Aucun spike n'a été lancé : chacun demande un téléchargement ou une action 
 
 ## Inconnues restantes
 
-1. Le matériel de la machine DCS : CPU, cœurs libres en soirée, présence d'un GPU.
+1. Pas de GPU (David, 2026-12-07). Reste inconnue : la répartition des cœurs physiques entre la VM DCS et docker2 sur l'hyperviseur (réservés ou partagés).
 2. Le temps et la qualité réels de la STT en français radio (S2).
 3. La prise en charge d'Opus par WebCodecs dans Firefox et Safari (S3).
 4. La première release SRS qui contient les clients virtuels du mode Gateway (déduite des dates : 2.3.4.0).
 5. Le comportement des clients SRS des pilotes face à un client `Gateway` (affichage, éventuels effets de bord), non testé.
-6. L'hébergement du site veaf.org (même machine que DCS ou non), qui décide du chemin entre la passerelle et le backend.
+6. Le temps CPU réel de Piper par message sur docker2 (estimation : une fraction de seconde par phrase ; à mesurer).
 
 ---
 
@@ -539,12 +552,12 @@ Reco : garder `VEAF-SRS-Gateway`, dépôt public dans l'org VEAF. Je ne le crée
 - Google ou Azure : meilleure qualité, mais clés, coût et texte envoyé à un tiers.
 Les deux premiers peuvent coexister (paramètre « voix »).
 
-**D6 — Où tourne la STT.**
-- CPU de la machine DCS : rien à acheter ; risque de ralentir DCS ; à mesurer d'abord.
-- GPU (sur la machine DCS ou ailleurs) : rapide, cohabite avec DCS ; dépend du matériel disponible.
-- Machine séparée : isole la charge ; coût d'une machine.
-- API cloud : simple ; voix des membres envoyée à un tiers, coût à la minute.
-Reco : mesurer (S2) avant de choisir ; écarter le cloud pour la vie privée.
+**D6 — Où tourne la STT.** Reportée (David, 2026-12-07). Pas de GPU.
+Quand elle reviendra :
+- CPU de docker2 : rien à acheter ; risque de prendre du CPU à DCS si l'hyperviseur partage les cœurs.
+- Machine séparée (hors de cet hyperviseur) : isole la charge ; coût d'une machine.
+- API cloud : aucune charge chez nous ; voix des membres envoyée à un tiers, coût à la minute.
+Reco : décider à ce moment-là, après la mesure S2.
 
 **D7 — Autoriser les spikes.**
 - S1 sur la fréquence de test 108.00 d'un serveur live (écho à l'émetteur seul, personne n'entend) ou sur un serveur SRS local téléchargé.
