@@ -1,0 +1,457 @@
+"""Client web (étape c) : tickets, sessions, clients virtuels, relais descendant et montant.
+
+Contre le faux serveur SRS de `fakesrs.py` : il relaie aux clients Gateway tout paquet voix qu'il reçoit,
+sauf à son émetteur ; la connexion d'écoute de la passerelle entend donc aussi les clients virtuels.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+from conftest import FAST
+
+from srs_gateway.config import WebConfig
+from srs_gateway.protocol import Modulation, MsgType, VoicePacket, short_guid
+from srs_gateway.receiver import ServerReceiver
+from srs_gateway.web import (
+    CLOSE_KICKED,
+    CLOSE_REPLACED,
+    DOWN_HEADER,
+    FRAME_VOICE,
+    UP_HEADER,
+    TicketStore,
+    WebError,
+    WebHub,
+)
+
+PILOT = short_guid()
+F251 = 251_000_000.0
+
+
+class FakeSocket:
+    def __init__(self):
+        self.texts: list[dict] = []
+        self.frames: list[bytes] = []
+        self.closed: tuple[int, str | None] | None = None
+
+    async def send_text(self, data: str) -> None:
+        self.texts.append(json.loads(data))
+
+    async def send_bytes(self, data: bytes) -> None:
+        self.frames.append(data)
+
+    async def close(self, code: int = 1000, reason: str | None = None) -> None:
+        self.closed = (code, reason)
+
+    def of(self, kind: str) -> list[dict]:
+        return [t for t in self.texts if t["type"] == kind]
+
+    def voice(self) -> list[tuple[int, int, int, bytes]]:
+        out = []
+        for f in self.frames:
+            kind, mask, speaker, number = DOWN_HEADER.unpack_from(f)
+            assert kind == FRAME_VOICE
+            out.append((mask, speaker, number, f[DOWN_HEADER.size :]))
+        return out
+
+
+@pytest.fixture
+async def hub(fake_srs):
+    fake_srs.directory = [{"ClientGuid": PILOT, "Name": "Zip", "Coalition": 2}]
+    rx = ServerReceiver(fake_srs.port, fake_srs.host, "VEAF Écoute", timing=FAST)
+    rx.start()
+    await rx.conn.wait_connected(2)
+    h = WebHub(WebConfig(max_sessions=3, max_sessions_per_server=2), {fake_srs.port: rx, 5999: None})
+    h.declare_delay_s = 0.01
+    yield h, rx, fake_srs
+    await h.close()
+    await rx.close()
+
+
+def ticket(h: WebHub, port: int, user="42", nickname="Zip", transmit=True, guard=False, tx_per_minute=0):
+    token, _ = h.issue_ticket(
+        user=user, nickname=nickname, srs_port=port, transmit=transmit, guard=guard,
+        tx_per_minute=tx_per_minute, client="site",
+    )  # fmt: skip
+    return token
+
+
+async def open_session(h, port, radios=((251.0, "AM"),), **kw):
+    sock = FakeSocket()
+    session = await h.open(ticket(h, port, **kw), sock)
+    if radios is not None:
+        await session.on_text(
+            json.dumps({"type": "tune", "radios": [{"freq_mhz": f, "modulation": m} for f, m in radios]})
+        )
+    return session, sock
+
+
+def pilot_packet(number=1, freqs=((F251, 0, 0),), origin=PILOT, sender=None, audio=b"\x0bopus"):
+    return VoicePacket(
+        audio, tuple(f for f, _, _ in freqs), tuple(m for _, m, _ in freqs), tuple(e for _, _, e in freqs),
+        4242, number, 0, origin, sender or origin,
+    )  # fmt: skip
+
+
+async def until(predicate, limit=2.0):
+    async with asyncio.timeout(limit):
+        while not predicate():
+            await asyncio.sleep(0.01)
+
+
+async def pump_once(session):
+    """Fait passer ce qui est en file vers le navigateur."""
+    while (heard := session.subscription.get_nowait()) is not None:
+        await session.relay(heard)
+
+
+# --------------------------------------------------------------------------- tickets
+
+
+def test_ticket_single_use_and_expiry():
+    now = [100.0]
+    store = TicketStore(60, clock=lambda: now[0])
+    token, _ = store.issue(user="1", nickname="A", srs_port=1, transmit=False, guard=False, tx_per_minute=0,
+                           client="site")  # fmt: skip
+    assert store.consume(token).user == "1"
+    assert store.consume(token) is None  # usage unique
+    token, _ = store.issue(user="1", nickname="A", srs_port=1, transmit=False, guard=False, tx_per_minute=0,
+                           client="site")  # fmt: skip
+    now[0] += 61
+    assert store.consume(token) is None  # périmé
+    assert store.consume(None) is None and store.consume("") is None
+
+
+def test_ticket_store_is_bounded():
+    store = TicketStore(60, max_pending=3)
+    tokens = [
+        store.issue(user=str(i), nickname="A", srs_port=1, transmit=False, guard=False, tx_per_minute=0,
+                    client="site")[0]
+        for i in range(5)
+    ]  # fmt: skip
+    assert len(store) == 3
+    assert store.consume(tokens[0]) is None and store.consume(tokens[4]) is not None
+
+
+async def test_ticket_refusals(hub):
+    h, _, srs = hub
+    with pytest.raises(WebError) as e:
+        ticket(h, 1234)
+    assert e.value.status == 404
+    with pytest.raises(WebError) as e:
+        ticket(h, 5999)  # réception coupée sur ce serveur
+    assert e.value.status == 503
+    with pytest.raises(WebError) as e:
+        ticket(h, srs.port, user="pas d'espace")
+    assert e.value.status == 400
+    with pytest.raises(WebError) as e:
+        ticket(h, srs.port, nickname=" \x00 ")
+    assert e.value.status == 400
+
+
+async def test_nickname_cleaned_and_bounded(hub):
+    h, _, srs = hub
+    _, t = h.issue_ticket(user="1", nickname="Zip\nevil" + "x" * 100, srs_port=srs.port, transmit=False,
+                          guard=False, tx_per_minute=0, client="site")  # fmt: skip
+    assert "\n" not in t.nickname and len("WEB " + t.nickname) == 64
+
+
+async def test_capacity_per_server_and_total(hub):
+    h, _, srs = hub
+    await open_session(h, srs.port, user="1")
+    await open_session(h, srs.port, user="2")
+    with pytest.raises(WebError) as e:
+        ticket(h, srs.port, user="3")
+    assert e.value.status == 429
+    ticket(h, srs.port, user="2")  # remplacer sa propre session ne compte pas
+
+
+async def test_bad_ticket_refused(hub):
+    h, _, _ = hub
+    with pytest.raises(WebError) as e:
+        await h.open("faux", FakeSocket())
+    assert e.value.status == 401 and e.value.close_code == 4401
+
+
+# --------------------------------------------------------------------------- client virtuel
+
+
+async def test_virtual_client_declared_then_redeclared_with_radios(hub):
+    h, rx, srs = hub
+    session, sock = await open_session(h, srs.port, radios=None)
+    hello = sock.of("hello")[0]
+    assert hello["callsign"] == "WEB Zip" and hello["transmit"] is True and hello["connected"] is True
+    await srs.wait_for(lambda: srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE))
+    full = srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE)
+    assert len(full) == 1
+    client = full[0]["Client"]
+    assert client["ClientGuid"] == session.guid and client["Name"] == "WEB Zip"
+    assert client["GatewayClient"] is True and client["Coalition"] == 0
+    assert all(r["modulation"] == int(Modulation.DISABLED) for r in client["RadioInfo"]["radios"])
+
+    await session.on_text(json.dumps({"type": "tune", "coalition": 2, "radios": [
+        {"freq_mhz": 251.0, "modulation": "AM"}, {"freq_mhz": 30.0, "modulation": "fm"}]}))  # fmt: skip
+    assert sock.of("tuned")[-1]["radios"] == [
+        {"freq_mhz": 251.0, "modulation": "AM"}, {"freq_mhz": 30.0, "modulation": "FM"}]  # fmt: skip
+    await srs.wait_for(lambda: len(srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE)) == 2)
+    # SRS ne met pas à jour les radios d'un client virtuel connu : retrait, puis nouvelle déclaration.
+    gone = srs.of_type(MsgType.GATEWAY_CLIENT_DISCONNECT)
+    assert [m["Client"]["ClientGuid"] for m in gone] == [session.guid]
+    assert "RadioInfo" not in gone[0]["Client"]
+    client = srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE)[-1]["Client"]
+    radios = client["RadioInfo"]["radios"]
+    assert client["Coalition"] == 2
+    assert (radios[1]["freq"], radios[1]["modulation"]) == (F251, 0)
+    assert (radios[2]["freq"], radios[2]["modulation"]) == (30e6, 1)
+    assert radios[3]["modulation"] == int(Modulation.DISABLED)
+
+
+async def test_tune_validation(hub):
+    h, _, srs = hub
+    session, sock = await open_session(h, srs.port)
+    for bad in (
+        {"type": "tune", "radios": [{"freq_mhz": 0}]},
+        {"type": "tune", "radios": [{"freq_mhz": 251, "modulation": "SATCOM"}]},
+        {"type": "tune", "radios": [{"freq_mhz": 251}] * 11},
+        {"type": "tune", "radios": [], "coalition": 3},
+        {"type": "tune"},
+        {"type": "inconnu"},
+    ):
+        await session.on_text(json.dumps(bad))
+    assert len(sock.of("error")) == 6
+    assert [r.freq_hz for r in session.radios] == [F251]  # rien n'a changé
+    with pytest.raises(WebError):
+        await session.on_text("{pas du json")
+
+
+async def test_virtual_clients_redeclared_after_reconnection(hub):
+    h, rx, srs = hub
+    session, _ = await open_session(h, srs.port)
+    await srs.wait_for(lambda: len(srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE)) == 2)
+    srs.drop_connections()
+    await srs.wait_for(lambda: len(srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE)) == 3, 5)
+    client = srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE)[-1]["Client"]
+    assert client["ClientGuid"] == session.guid and client["RadioInfo"]["radios"][1]["freq"] == F251
+
+
+async def test_close_removes_virtual_client(hub):
+    h, rx, srs = hub
+    session, sock = await open_session(h, srs.port)
+    assert h.count(srs.port) == 1 and rx.virtual_clients == 1
+    assert await h.kick("42") == 1
+    assert sock.closed[0] == CLOSE_KICKED
+    assert h.count() == 0 and rx.virtual_clients == 0 and rx.subscriptions == 0
+    await srs.wait_for(lambda: srs.of_type(MsgType.GATEWAY_CLIENT_DISCONNECT))
+    assert await h.kick("42") == 0
+
+
+async def test_second_session_replaces_first(hub):
+    h, rx, srs = hub
+    first, sock1 = await open_session(h, srs.port)
+    second, sock2 = await open_session(h, srs.port)
+    assert sock1.closed[0] == CLOSE_REPLACED and sock2.closed is None
+    assert h.sessions == {"42": second} and rx.virtual_clients == 1
+
+
+# --------------------------------------------------------------------------- descente
+
+
+async def test_downlink_relays_tuned_frequencies_only(hub):
+    h, rx, srs = hub
+    session, sock = await open_session(h, srs.port, radios=((124.0, "AM"), (251.0, "AM")))
+    srs.inject_voice(pilot_packet(1))  # 251 AM : radio 2 (bit 1)
+    srs.inject_voice(pilot_packet(2, freqs=((F251, 1, 0),)))  # 251 FM : modulation différente
+    srs.inject_voice(pilot_packet(3, freqs=((F251, 0, 5),)))  # chiffré
+    srs.inject_voice(pilot_packet(4, freqs=((30e6, 0, 0),)))  # pas réglée
+    srs.inject_voice(pilot_packet(5, freqs=((124e6, 0, 0), (F251, 0, 0))))  # les deux radios
+    await until(lambda: rx.stats.packets >= 5)
+    await pump_once(session)
+    assert [(m, n, opus) for m, _, n, opus in sock.voice()] == [
+        (0b10, 1, b"\x0bopus"), (0b11, 5, b"\x0bopus")]  # fmt: skip
+    speaker = sock.of("speaker")
+    assert speaker == [{"type": "speaker", "id": 1, "name": "Zip", "coalition": 2}]
+    assert session.stats.down_packets == 2
+
+
+async def test_downlink_dedups_relays_and_skips_own_voice(hub):
+    h, rx, srs = hub
+    session, sock = await open_session(h, srs.port)
+    relay = short_guid()
+    srs.inject_voice(pilot_packet(7))
+    srs.inject_voice(pilot_packet(7, sender=relay))  # même paquet, retransmis par un relais
+    srs.inject_voice(pilot_packet(8, origin=session.guid))  # sa propre voix revenue du serveur
+    await until(lambda: rx.stats.packets >= 3)
+    await pump_once(session)
+    assert [n for _, _, n, _ in sock.voice()] == [7]
+
+
+async def test_downlink_includes_gateway_tts(hub):
+    """Un utilisateur web entend les messages TTS de la passerelle, comme un pilote."""
+    h, rx, srs = hub
+    tts_guid = short_guid()
+    rx.own_guids.add(tts_guid)
+    session, sock = await open_session(h, srs.port)
+    srs.inject_voice(pilot_packet(1, origin=tts_guid))
+    await until(lambda: rx.stats.packets >= 1)
+    await pump_once(session)
+    assert len(sock.voice()) == 1
+
+
+async def test_speaker_names_updated(hub):
+    h, rx, srs = hub
+    session, sock = await open_session(h, srs.port)
+    stranger = short_guid()
+    srs.inject_voice(pilot_packet(1, origin=stranger))
+    await until(lambda: rx.stats.packets >= 1)
+    rx._on_message({"MsgType": int(MsgType.UPDATE), "Client": {"ClientGuid": stranger, "Name": "Mitch",
+                                                                "Coalition": 1}})  # fmt: skip
+    srs.inject_voice(pilot_packet(2, origin=stranger))
+    await until(lambda: rx.stats.packets >= 2)
+    await pump_once(session)
+    assert [(s["id"], s["name"]) for s in sock.of("speaker")] == [(1, None), (1, "Mitch")]
+
+
+# --------------------------------------------------------------------------- montée
+
+
+def up(radio: int, opus: bytes = b"\x0bvoix") -> bytes:
+    return UP_HEADER.pack(FRAME_VOICE, radio) + opus
+
+
+async def test_uplink_sent_as_virtual_client(hub):
+    h, rx, srs = hub
+    session, sock = await open_session(h, srs.port, radios=((124.0, "AM"), (251.0, "FM")))
+    for _ in range(3):
+        await session.on_bytes(up(1))
+    await srs.wait_for(lambda: len(srs.voice) == 3)
+    p = srs.voice[0].packet
+    assert p.origin_guid == p.sender_guid == session.guid
+    assert p.frequencies == (F251,) and p.modulations == (int(Modulation.FM),) and p.encryptions == (0,)
+    assert p.audio == b"\x0bvoix"
+    assert [r.packet.packet_number for r in srs.voice] == [1, 2, 3]
+    assert session.stats.transmissions == 1 and session.as_dict()["transmitting"] is True
+
+
+async def test_uplink_refusals(hub):
+    h, rx, srs = hub
+    listener, sock = await open_session(h, srs.port, transmit=False)
+    await listener.on_bytes(up(0))
+    assert sock.of("tx_denied")[-1]["reason"] == "no_right"
+
+    talker, sock = await open_session(h, srs.port, user="7", radios=((243.0, "AM"),))
+    await talker.on_bytes(up(0))
+    assert sock.of("tx_denied")[-1]["reason"] == "guard"
+    await talker.on_bytes(up(0))  # même émission : refusée une seule fois
+    assert len(sock.of("tx_denied")) == 1
+    talker._tx.last -= 1  # alternat relâché
+    await talker.on_bytes(up(3))
+    assert sock.of("tx_denied")[-1]["reason"] == "not_tuned"
+    with pytest.raises(WebError):
+        await talker.on_bytes(b"\x01")
+    with pytest.raises(WebError):
+        await talker.on_bytes(b"\x02\x00opus")
+    await asyncio.sleep(0.1)
+    assert srs.voice == []
+
+
+async def test_guard_allowed_with_right(hub):
+    h, rx, srs = hub
+    admin, sock = await open_session(h, srs.port, guard=True, radios=((243.0, "AM"),))
+    await admin.on_bytes(up(0))
+    await srs.wait_for(lambda: len(srs.voice) == 1)
+    assert sock.of("tx_denied") == []
+
+
+async def test_uplink_rate_limit_counts_transmissions(hub):
+    h, rx, srs = hub
+    session, sock = await open_session(h, srs.port, tx_per_minute=2)
+    for _ in range(3):
+        await session.on_bytes(up(0))
+        await session.on_bytes(up(0))
+        session._tx.last -= 1  # alternat relâché
+    assert [d["reason"] for d in sock.of("tx_denied")] == ["rate"]
+    await srs.wait_for(lambda: len(srs.voice) == 4)
+
+
+async def test_uplink_cut_after_max_duration(hub):
+    h, rx, srs = hub
+    session, sock = await open_session(h, srs.port)
+    await session.on_bytes(up(0))
+    session._tx.started -= h.config.max_tx_s + 1
+    await session.on_bytes(up(0))
+    assert sock.of("tx_denied")[-1]["reason"] == "too_long"
+    await session.on_bytes(up(0))
+    await srs.wait_for(lambda: len(srs.voice) == 1)
+    await asyncio.sleep(0.05)
+    assert len(srs.voice) == 1
+
+
+async def test_uplink_flood_is_paced(hub):
+    """Un navigateur ne peut pas envoyer plus de 25 trames par seconde (plus une petite avance)."""
+    h, rx, srs = hub
+    session, _ = await open_session(h, srs.port)
+    for _ in range(200):
+        await session.on_bytes(up(0))
+    assert session.stats.up_packets <= 12 and session.stats.up_dropped >= 188
+
+
+async def test_transmitting_radio_hears_nothing_and_other_web_user_hears(hub):
+    h, rx, srs = hub
+    alice, sock_a = await open_session(h, srs.port, user="1", nickname="Alice")
+    bob, sock_b = await open_session(h, srs.port, user="2", nickname="Bob")
+    alice_dir = {"ClientGuid": alice.guid, "Name": "WEB Alice", "Coalition": 0}
+    rx._on_message({"MsgType": int(MsgType.RADIO_UPDATE), "Client": alice_dir})
+    await alice.on_bytes(up(0))
+    srs.inject_voice(pilot_packet(1))  # un pilote parle pendant qu'Alice émet
+    await until(lambda: rx.stats.packets >= 2)
+    await pump_once(alice)
+    await pump_once(bob)
+    assert sock_a.voice() == []  # sa radio émet : elle n'entend ni le pilote ni elle-même
+    names = {s["id"]: s["name"] for s in sock_b.of("speaker")}
+    assert sorted(names.values()) == ["WEB Alice", "Zip"]
+    assert len(sock_b.voice()) == 2
+    # Alice est une transmission comme une autre pour /activity et `busy`.
+    assert rx.busy(F251)
+    assert {t.sender_name for t in rx.active()} == {"WEB Alice", "Zip"}
+
+
+async def test_retune_during_transmission_does_not_move_it(hub):
+    """Régler la garde pendant une émission autorisée ne la fait pas passer sur la garde."""
+    h, rx, srs = hub
+    session, sock = await open_session(h, srs.port)
+    await session.on_bytes(up(0))
+    await session.on_text(json.dumps({"type": "tune", "radios": [{"freq_mhz": 243.0}]}))
+    await session.on_bytes(up(0))
+    assert sock.of("tx_denied")[-1]["reason"] == "guard"
+    await srs.wait_for(lambda: len(srs.voice) == 1)
+    await asyncio.sleep(0.05)
+    assert [r.packet.frequencies for r in srs.voice] == [(F251,)]
+
+
+async def test_coalition_security_followed(hub):
+    """Si le serveur a la sécurité par coalition, l'utilisateur n'entend que sa coalition (et le lobby)."""
+    h, rx, srs = hub
+    rx._on_message({"MsgType": int(MsgType.SERVER_SETTINGS), "ServerSettings": {
+        "COALITION_AUDIO_SECURITY": "True", "GLOBAL_LOBBY_FREQUENCIES": "248.22,30.0"}})  # fmt: skip
+    assert rx.coalition_security and rx.lobby_frequencies_hz == (248.22e6, 30e6)
+    session, sock = await open_session(h, srs.port, radios=((251.0, "AM"), (30.0, "AM")))
+    srs.inject_voice(pilot_packet(1))  # Zip est bleu, l'utilisateur spectateur : rien
+    srs.inject_voice(pilot_packet(2, freqs=((30e6, 0, 0),)))  # lobby : entendu
+    await until(lambda: rx.stats.packets >= 2)
+    await pump_once(session)
+    assert [n for _, _, n, _ in sock.voice()] == [2]
+    await session.on_text(json.dumps({"type": "tune", "coalition": 2, "radios": [{"freq_mhz": 251.0}]}))
+    srs.inject_voice(pilot_packet(3))
+    await until(lambda: rx.stats.packets >= 3)
+    await pump_once(session)
+    assert [n for _, _, n, _ in sock.voice()] == [2, 3]
+
+
+async def test_kick_revokes_pending_tickets(hub):
+    h, _, srs = hub
+    token = ticket(h, srs.port)
+    assert await h.kick("42") == 0
+    with pytest.raises(WebError):
+        await h.open(token, FakeSocket())

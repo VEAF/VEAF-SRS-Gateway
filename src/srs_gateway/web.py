@@ -122,6 +122,11 @@ class TicketStore:
             return None
         return ticket
 
+    def revoke(self, user: str) -> None:
+        """Retire les tickets pas encore servis d'un utilisateur (coupé par le site)."""
+        for token in [t for t, k in self._tickets.items() if k.user == user]:
+            del self._tickets[token]
+
     def _prune(self) -> None:
         now = self._clock()
         for token in [t for t, k in self._tickets.items() if k.expires_at < now]:
@@ -167,6 +172,7 @@ class _Tx:
     radio: int
     started: float
     last: float
+    target: Radio | None = None  # fréquence figée au début de l'émission, contrôles faits
     frames: int = 0
     denied: str | None = None  # émission refusée : ses trames sont jetées jusqu'au relâchement
 
@@ -294,6 +300,8 @@ class WebSession:
     def radio_mask(self, heard: Heard) -> int:
         """Radios de l'utilisateur qui entendent ce paquet : même fréquence (à 500 Hz près), même modulation,
         en clair. Comme SRS (`IRL_RADIO_TX`), la radio qui émet n'entend rien."""
+        if not self.receiver.hears(self.coalition, heard):
+            return 0  # sécurité par coalition du serveur : un client de cette coalition ne l'entendrait pas
         mask = 0
         transmitting = self._tx.radio if self._tx is not None and self._tx.denied is None else None
         for i, radio in enumerate(self.radios):
@@ -345,6 +353,7 @@ class WebSession:
         if error is not None:
             await self.send_json({"type": "error", "message": error})
             return
+        self._end_tx()  # la trame suivante ouvre une nouvelle émission, contrôlée sur les nouvelles radios
         self.radios = radios
         self.coalition = coalition
         self.subscription.set_frequencies(r.freq_hz for r in radios)
@@ -380,7 +389,7 @@ class WebSession:
             if denied is None:
                 self._tx_starts.append(now)
                 self.stats.transmissions += 1
-                radio = self.radios[radio_index]
+                radio = self._tx.target = self.radios[radio_index]
                 log.info(
                     "Émission web de %s (utilisateur %s) sur %.3f %s, serveur %d",
                     self.callsign, self.ticket.user, radio.freq_hz / 1e6, Modulation(radio.modulation).name,
@@ -395,10 +404,15 @@ class WebSession:
             tx.denied = "too_long"
             log.info("Émission web de %s coupée après %.0f s", self.callsign, self.config.max_tx_s)
             await self.send_json({"type": "tx_denied", "radio": radio_index, "reason": "too_long"})
-        if tx.denied is not None or not self._take_token(now) or len(opus) > MAX_OPUS_BYTES:
+        if (
+            tx.denied is not None
+            or tx.target is None
+            or not self._take_token(now)
+            or len(opus) > MAX_OPUS_BYTES
+        ):
             self.stats.up_dropped += 1
             return
-        radio = self.radios[radio_index]
+        radio = tx.target  # pas `self.radios` : un réglage pendant l'émission ne la déplace pas
         packet = VoicePacket(
             audio=opus,
             frequencies=(radio.freq_hz,),
@@ -590,6 +604,7 @@ class WebHub:
             await session.socket.close(code, reason)
 
     async def kick(self, user: str) -> int:
+        self.tickets.revoke(user)
         session = self.sessions.get(user)
         if session is None:
             return 0

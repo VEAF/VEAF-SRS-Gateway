@@ -235,6 +235,9 @@ class ServerReceiver:
         # modifiable : l'étape (c) y ajoutera les clients virtuels.
         self.own_guids: set[str] = {*own_guids, self.conn.guid}
         self.directory: dict[str, _Peer] = {}
+        # Réglages du serveur, lus dans le SYNC (`ServerSettings`) : voir `hears`.
+        self.coalition_security = False
+        self.lobby_frequencies_hz: tuple[float, ...] = ()
         self.history: deque[Transmission] = deque(maxlen=history_size)
         self.stats = ReceptionStats()
         self._active: dict[tuple[str, int], Transmission] = {}  # (GUID d'origine, fréquence en Hz)
@@ -352,6 +355,8 @@ class ServerReceiver:
 
     def _on_message(self, msg: dict) -> None:
         t = msg["MsgType"]
+        if t in (MsgType.SYNC, MsgType.SERVER_SETTINGS) and isinstance(msg.get("ServerSettings"), dict):
+            self._read_settings(msg["ServerSettings"])
         if t == MsgType.SYNC:
             clients = msg.get("Clients")
             if isinstance(clients, list):
@@ -364,6 +369,27 @@ class ServerReceiver:
             c = msg.get("Client")
             if isinstance(c, dict):
                 self.directory.pop(c.get("ClientGuid"), None)
+
+    def _read_settings(self, settings: dict) -> None:
+        """Réglages du serveur qui décident de ce qu'un client entend : sécurité par coalition et fréquences
+        « lobby », entendues de tous (`UDPVoiceRouter.GenerateOutgoingPacket`). Valeurs en texte."""
+        security = settings.get("COALITION_AUDIO_SECURITY")
+        if security is not None:
+            self.coalition_security = str(security).strip().lower() == "true"
+        lobby = settings.get("GLOBAL_LOBBY_FREQUENCIES")
+        if lobby is not None:
+            freqs = []
+            for part in str(lobby).split(","):
+                with contextlib.suppress(ValueError):
+                    freqs.append(float(part) * 1e6)
+            self.lobby_frequencies_hz = tuple(freqs)
+
+    def hears(self, listener_coalition: int, heard: Heard) -> bool:
+        """Un client normal de cette coalition entendrait-il ce paquet, côté coalition ? Oui si la sécurité
+        par coalition est coupée (serveurs VEAF) ; sinon sa coalition seule, sauf sur fréquence « lobby »."""
+        if not self.coalition_security or heard.coalition == listener_coalition:
+            return True
+        return any(freq_close_enough(f, g) for f in heard.frequencies_hz for g in self.lobby_frequencies_hz)
 
     def _upsert(self, c) -> None:
         if not isinstance(c, dict) or not isinstance(guid := c.get("ClientGuid"), str):
