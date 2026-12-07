@@ -1,8 +1,8 @@
 """Traitement audio : rééchantillonnage vers 16 kHz et décodage des fichiers MP3/OGG.
 
 - Rééchantillonnage : filtre polyphase à sinus cardinal fenêtré (Kaiser), comme `scipy.signal.resample_poly`,
-  écrit en NumPy pour ne pas ajouter SciPy à l'image (et à la question du CPU kvm64).
-- Décodage : `ffmpeg` du système (paquet Debian, compilé pour le x86-64 de base, donc sûr sur kvm64),
+  écrit en NumPy pour ne pas ajouter SciPy à l'image.
+- Décodage : `ffmpeg` du système (paquet Debian, compilé pour le x86-64 de base, donc sûr sur tout CPU),
   appelé avec le démultiplexeur imposé (`-f mp3` ou `-f ogg`) pour qu'il ne devine aucun autre format.
 """
 

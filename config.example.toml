@@ -1,12 +1,25 @@
 # Configuration de la passerelle SRS VEAF. Copier en config.toml (hors git) et adapter.
-# La clé d'API ne va pas ici : variable d'environnement SRS_GATEWAY_API_KEY, ou api_key_file.
+# Les clés d'API ne vont jamais ici : chacune est dans une variable d'environnement (fichier .env sur docker2).
 
 [gateway]
 listen_host = "0.0.0.0"
 listen_port = 8080
-# api_key_file = "/run/secrets/srs_gateway_api_key"   # si la clé n'est pas dans l'environnement
+# api_key_file = "/run/secrets/srs_gateway_api_key"   # clé unique hors environnement (sans [[clients]])
 log_level = "INFO"
 # default_channel = "missions"   # canal des requêtes sans champ `channel`
+
+# Clients de l'API : un bloc par appelant, chacun avec sa clé. Le nom apparaît dans les journaux
+# (« Émission … du client bot … »). key_env : la variable d'environnement qui porte la clé.
+# Sans bloc [[clients]] : une seule clé, SRS_GATEWAY_API_KEY (ou api_key_file), sous le nom « default ».
+# Avec des blocs : SRS_GATEWAY_API_KEY et api_key_file sont ignorés, sauf si un client nomme
+# SRS_GATEWAY_API_KEY dans key_env. Deux clients ne peuvent pas avoir la même clé.
+# [[clients]]
+# name = "bot"                      # plugin srsgateway de DCSServerBot, sur la machine DCS
+# key_env = "SRS_GATEWAY_KEY_BOT"
+
+# [[clients]]
+# name = "site"                     # backend de www.veaf.org
+# key_env = "SRS_GATEWAY_KEY_SITE"
 
 # Canaux : chacun ouvre `connections` connexions SRS sur chaque serveur, sous le nom `name`
 # (numéroté s'il y en a plusieurs : « VEAF Missions 1 », « VEAF Missions 2 »…).
@@ -73,13 +86,17 @@ max_queue = 20                # messages en attente ou en cours, par canal et pa
 
 # Règle « parler radio » (voix françaises seulement) : voir docs/API.md, « Parler radio ».
 [speech]
-# Mots en majuscules (2 à 5 lettres) dits comme un mot ; les autres sont épelés (QNH, ILS, UHF…).
+# Sigles (2 à 5 majuscules) : dits comme un mot s'ils se prononcent (SAM, NOTAM, OTAN), épelés sinon
+# (UHF, QNH, GBU). Critère : docs/API.md, « Parler radio ». Deux listes forcent un cas que le critère rate.
+# Toujours dits comme un mot :
 words = [
     "SEAD", "JTAC", "NOTAM", "OK", "AWACS", "BREAK", "STOP", "PAN", "ROGER", "WILCO",
     "COPY", "CHECK", "CLEAR", "ABORT", "HOLD", "BRA", "BOGEY", "CLEAN", "FENCE", "ANGEL",
     "TALLY", "BLIND", "BINGO", "JOKER", "MERGE", "SPIKE", "NAKED", "GROUP", "LEAD", "TRAIL",
     "HOT", "COLD", "BEAM", "DRAG", "CAP",
 ]
+# Toujours épelés, même s'ils se prononcent selon le critère :
+spelled = ["VEAF", "ILS", "ONU", "VOR", "INS", "AIM"]
 # Coordonnées dites lentement, pour laisser au pilote le temps de noter (secondes ; 0 = pas de silence) :
 pause_symbol = 0.25     # entre deux symboles d'un même groupe (« trois », « zéro »)
 pause_group = 0.375     # entre deux groupes (« Nord », « trois zéro degrés », « trois trois minutes »…)
@@ -89,3 +106,21 @@ pause_lat_lon = 0.75    # entre la latitude et la longitude
 # Une section ici remplace le lexique par défaut en entier.
 [speech.lexicon]
 JTAC = "jitac"
+AAA = "triple, A"       # la virgule sépare le « A », sinon « tripla »
+MANPADS = "manpad"
+JDAM = "jidam"
+HUD = "heud"
+SAR = "sizar"
+CSAR = "sizar"
+FAC = "[[ fˈakk ]]"     # en phonèmes, consonne finale doublée : la voix l'affaiblit (« fa »)
+HARM = "[[ ˈaʁmm ]]"    # idem (« ahreuh »)
+AWACS = "[[ ˈaˈuˈaks ]]"  # « a-ou-akss » : la voix avalait le w (« ahacs »)
+ONU = "[[ ˈo ˈɛn ˈy ]]"   # « o-èn-u » : une espace entre les lettres (sinon « oh nue »)
+"p'tit" = "ptit"        # sinon Piper dit « pitit », et épelle « pt'it » (« pé té i »)
+"p'tits" = "ptits"
+"pt'it" = "ptit"
+"pt'its" = "ptits"
+"p’tit" = "ptit"        # apostrophe typographique
+"p’tits" = "ptits"
+"pt’it" = "ptit"
+"pt’its" = "ptits"

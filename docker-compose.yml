@@ -1,14 +1,17 @@
 # Exemple pour docker2. Rien n'est déployé par ce dépôt.
-# À côté de ce fichier, hors git : config.toml (copie de config.example.toml), .env (SRS_GATEWAY_API_KEY=…)
+# À côté de ce fichier, hors git : config.toml (copie de config.example.toml), .env (les clés d'API)
 # et docker-compose.override.yml (exposition par nginx-proxy, voir le README).
 services:
   srs-gateway:
     build: .
     image: veaf/srs-gateway:0.1.0
     restart: unless-stopped
+    # Toutes les variables de .env passent au conteneur : la clé unique (SRS_GATEWAY_API_KEY) ou une clé
+    # par client (SRS_GATEWAY_KEY_BOT, SRS_GATEWAY_KEY_SITE… : voir [[clients]] dans config.toml).
+    # Une clé absente arrête le démarrage, avec son nom dans le journal.
+    env_file: .env
     environment:
       SRS_GATEWAY_CONFIG: /config/config.toml
-      SRS_GATEWAY_API_KEY: ${SRS_GATEWAY_API_KEY:?clé absente du fichier .env}
     volumes:
       - ./config.toml:/config/config.toml:ro
       - srs-gateway-data:/data # voix Piper (/data/voices) et cache TTS (/data/cache)

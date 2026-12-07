@@ -416,6 +416,7 @@ Reco : **la passerelle sur docker2** (VM Debian du même hyperviseur, qui héber
 - Elle est à côté du backend du site : utile pour (b) et (c).
 - Linux convient : Piper et Opus y tournent (prouvé par S1 bis). Seule l'option SAPI (voix Windows) disparaît.
 - Limite mesurée (S1 bis) : le CPU virtuel de docker2 est en `kvm64`, sans SSE4 ni AVX ; Piper y coûte environ 1 s de CPU par seconde de voix. Voir §10 et la décision D10.
+  2026-12-07 : levée, la VM expose désormais le CPU de l'hôte (i9-9900K, AVX2) ; voir D10.
 - Le pont depuis le bot devient un appel HTTPS de la machine DCS vers docker2, avec une clé, comme le site appelle déjà le bot dans l'autre sens.
 
 Charge restant sur la machine DCS : le serveur SRS route les paquets vers un client de plus par serveur, ce qu'il fait déjà pour chaque pilote.
@@ -666,7 +667,7 @@ Résultat du test d'intégration contre un serveur SRS 2.4.1.0 local (sécurité
 
 ## Inconnues restantes
 
-1. Pas de GPU (David, 2026-12-07). Le CPU virtuel de docker2 est en `kvm64`, sans SSE4 ni AVX (mesure S1 bis) ; changer ce type dépend de l'hyperviseur. Les vCPU des VM sont probablement partagés sur l'hyperviseur (David, 2026-12-07, à confirmer) : une charge lourde sur docker2 prend alors du CPU à DCS.
+1. Pas de GPU (David, 2026-12-07). Le CPU virtuel de docker2 était en `kvm64`, sans SSE4 ni AVX (mesure S1 bis) ; il expose le CPU de l'hôte (i9-9900K, AVX2) depuis le 2026-12-07 (D10). Les vCPU des VM sont probablement partagés sur l'hyperviseur (David, 2026-12-07, à confirmer) : une charge lourde sur docker2 prend alors du CPU à DCS.
 2. Le temps et la qualité réels de la STT en français radio (S2).
 3. ~~La prise en charge d'Opus par WebCodecs dans Firefox et Safari (S3).~~ Levée le 2026-12-07 : OK dans Chromium, Firefox et WebKit iOS (§10) ; Safari macOS non testé, même moteur qu'iOS.
 4. La première release SRS qui contient les clients virtuels du mode Gateway (déduite des dates : 2.3.4.0).
@@ -727,6 +728,7 @@ Reco : S1 en local d'abord, puis sur 108.00 ; S2 et S3 avant de figer (b) et (c)
 - Passer en `host` ou `x86-64-v3` : Piper bien plus rapide, pile Python à jour ; demande un redémarrage de docker2 (site, base du bot), à faire par l'administrateur de l'hyperviseur.
 - Garder `kvm64` : rien à toucher ; Piper limité à 1 thread, cache des messages répétés, NumPy figé avant 2.4.
 Reco : demander le passage en `host` à l'occasion d'une maintenance ; en attendant, Piper sur 1 thread avec cache.
+2026-12-07 : fait. Mitch a passé la VM sur le CPU de l'hôte, un i9-9900K (SSE4.2, AVX, AVX2, FMA) ; NumPy < 2.4 n'est plus imposé par le CPU (versions pas encore montées) ; le coût de Piper sur ce CPU reste à mesurer.
 
 **D9 — Données personnelles (avant l'étape b).**
 Durée de conservation du journal, qui le lit, comment les joueurs sont informés.

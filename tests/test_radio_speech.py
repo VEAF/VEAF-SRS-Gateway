@@ -30,15 +30,22 @@ def readable_five(request, monkeypatch):
         monkeypatch.setattr(radio_speech, "DIGITS", tuple("cinq" if d == FIVE else d for d in DIGITS))
 
 
+@pytest.fixture(autouse=True)
+def readable_spelling(request, monkeypatch):
+    """Attentes : un sigle épelé s'écrit « Q-N-H » ; Piper le reçoit en phonèmes (`spell`), testé à part."""
+    if not request.node.name.startswith("test_spell"):
+        monkeypatch.setattr(radio_speech, "spell", "-".join)
+
+
 def test_five_is_given_to_piper_in_phonemes():
-    assert FIVE == "[[ sˈɛ̃kk ]]"
+    assert FIVE == "[[ sˌɛ̃kk ]]"
     assert digits("5") == FIVE
-    assert say("piste 05") == f"piste zéro {FIVE}"
+    assert say("cap 05") == f"cap zéro {FIVE}"
     assert say("Contactez sur 251.500") == f"Contactez sur deux {FIVE} unité décimale {FIVE}"
     # Ponctuation après le bloc : dedans, sinon Piper la perd et colle le mot suivant
-    assert say("piste 05, QNH 1015") == f"piste zéro [[ sˈɛ̃kk, ]] Q-N-H unité zéro unité {FIVE}"
-    assert say("piste 05.") == "piste zéro [[ sˈɛ̃kk. ]]"
-    assert say("piste 05 ; QNH") == "piste zéro [[ sˈɛ̃kk; ]] Q-N-H"
+    assert say("cap 05, transpondeur 15") == f"cap zéro [[ sˌɛ̃kk, ]] transpondeur unité {FIVE}"
+    assert say("cap 05.") == "cap zéro [[ sˌɛ̃kk. ]]"
+    assert say("cap 05 ; QNH") == "cap zéro [[ sˌɛ̃kk; ]] Q-N-H"
     assert rule.segments("N30°35.5 E032°45.5, au sol", FR)[-1] == "au sol"
     assert all(
         FIVE in s or "[[" not in s for s in rule.segments("N30°35.5 E032°45.5", FR) if isinstance(s, str)
@@ -106,13 +113,62 @@ def test_flight_level(number, said):
 
 @pytest.mark.parametrize(
     ("text", "said"),
-    [  # un numéro se dit chiffre par chiffre (manuel §1-E : cap, piste, QNH, transpondeur, radiale)
+    [
+        ("piste 13", "piste treize"),
+        ("piste 05", "piste cinq"),
+        ("piste 31", "piste trente et un"),
+        ("piste 09L", "piste neuf L"),
+        ("piste 27R, vent calme", "piste vingt-sept R, vent calme"),
+        ("runway 26", "runway vingt-six"),
+        ("piste 27 et 09", "piste vingt-sept et zéro neuf"),  # seul le nombre qui suit « piste »
+    ],
+)
+def test_runway_said_in_words(text, said):
+    """Décision de David (2026-12-07), contraire au manuel §1-E : « piste 13 » se dit « piste treize »."""
+    assert say(text) == said
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("QNH 1013", "Q-N-H mille treize hectopascals"),
+        ("QNH 1000", "Q-N-H mille hectopascals"),
+        ("QFE : 998", "Q-F-E : neuf cent quatre-vingt-dix-huit hectopascals"),
+        ("QNH 1013.2", "Q-N-H mille treize virgule deux hectopascals"),
+        ("QNH 29.92", "Q-N-H vingt-neuf point quatre-vingt-douze pouces"),
+        ("QNH 29,92", "Q-N-H vingt-neuf point quatre-vingt-douze pouces"),
+        ("QNH 2992", "Q-N-H vingt-neuf point quatre-vingt-douze pouces"),
+        ("QFE 3005", "Q-F-E trente point zéro cinq pouces"),
+        # une unité écrite n'est pas doublée
+        ("QNH 1013 hPa", "Q-N-H mille treize hectopascals"),
+        ("QNH 1013hPa", "Q-N-H mille treize hectopascals"),
+        ("QNH 1013 hectopascals", "Q-N-H mille treize hectopascals"),
+        ("QNH 29.92 inHg", "Q-N-H vingt-neuf point quatre-vingt-douze pouces"),
+        ("QNH 29.92 pouces", "Q-N-H vingt-neuf point quatre-vingt-douze pouces"),
+        ("QNH 1013, cap 135", "Q-N-H mille treize hectopascals, cap unité trois cinq"),  # cap : numéro
+        ("QNH 10130", "Q-N-H unité zéro unité trois zéro"),  # pas un calage : numéro, comme avant
+    ],
+)
+def test_pressure_said_in_words_with_its_unit(text, said):
+    """Décision de David (2026-12-07) : le calage en mots, avec l'unité ; des pouces de 25 à 35 avec deux
+    décimales, ou 4 chiffres de 2500 à 3500."""
+    assert say(text) == said
+
+
+def test_davids_sentences():
+    assert say("Ici VEAF, ILS piste 13, QNH 1013.") == (
+        "Ici V-E-A-F, I-L-S piste treize, Q-N-H mille treize hectopascals."
+    )
+    assert say("Ici VEAF, ILS piste 09L, QNH 29.92.") == (
+        "Ici V-E-A-F, I-L-S piste neuf L, Q-N-H vingt-neuf point quatre-vingt-douze pouces."
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # un numéro se dit chiffre par chiffre (manuel §1-E : cap, transpondeur, radiale)
         ("cap 100", "cap unité zéro zéro"),
         ("Cap 180", "Cap unité huit zéro"),
-        ("piste 05", "piste zéro cinq"),
-        ("piste 31", "piste trois unité"),
-        ("QNH 1022", "Q-N-H unité zéro deux deux"),
-        ("QNH 1000", "Q-N-H unité zéro zéro zéro"),
         ("transpondeur 2400", "transpondeur deux quatre zéro zéro"),
         ("transpondeur 2000", "transpondeur deux zéro zéro zéro"),
         ("squawk 7700", "squawk sept sept zéro zéro"),
@@ -280,7 +336,149 @@ def test_time_of_day(text, said):
 
 
 def test_hyphen_between_letters_and_numbers():
-    assert say("Enfield 1-1, F-16, SA-6") == "Enfield unité unité, F unité six, S-A six"
+    assert say("Enfield 1-1, F-16, SA-6") == "Enfield unité unité, èf seize, S-A sisse"
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("Un A-10 repéré", "Un ah disse repéré"),
+        ("F-16", "èf seize"),
+        ("B-52", "bé cinquante-deux"),
+        ("MiG-29", "Mig vingt-neuf"),
+        ("Su-27", "S-U vingt-sept"),
+        ("Yak-52", "Yak cinquante-deux"),
+        ("Tu-22, An-26, Be-12", "T-U vingt-deux, A-N vingt-sisse, B-E douze"),
+        ("SA-6", "S-A sisse"),
+        ("AH-64", "A-H soixante-quatre"),
+        ("deux F-15 en CAP", "deux èf quinze en CAP"),
+        ("E-3, KC-135", "euh trois, K-C cent trente-cinq"),
+        ("Enfield 1-1", "Enfield unité unité"),  # un indicatif : nombre-tiret-nombre, inchangé
+        ("Uzi-1", "Uzi unité"),  # casse mêlée hors de la liste des préfixes : pas une désignation
+        ("Mi-24, Ka-50, Il-76", "M-I vingt-quatre, K-A cinquante, I-L soixante-seize"),
+        ("KJ-2000", "K-J deux mille"),
+        ("F16", "F unité six"),  # sans tiret : un code
+        ("porte-avions", "porte-avions"),
+        ("ABCD-12", "A-B-C-D unité deux"),  # 4 lettres : pas une désignation
+    ],
+)
+def test_aircraft_designation(text, said):
+    assert say(text) == said
+
+
+def marked(text: str) -> str:
+    """Le texte réécrit, repères visibles : « / » entre deux groupes, « · » entre deux symboles."""
+    return rule._marked(text).replace(Pause.GROUP, " / ").replace(Pause.SYMBOL, " · ")
+
+
+MGRS_SAID = (
+    "trente-six Sierra / X-ray · Alpha / sept · neuf · unité · cinq · trois"
+    " / quatre · deux · six · neuf · deux"
+)
+
+
+@pytest.mark.parametrize("text", ["36 S XA 79153 42692", "36SXA7915342692", "36S XA 79153 42692"])
+def test_mgrs(text):
+    assert marked(text) == f" / {MGRS_SAID} / "
+
+
+def test_mgrs_in_davids_sentence():
+    assert marked("Un A-10 repéré : 36 S XA 79153 42692") == f"Un ah disse repéré : / {MGRS_SAID} / "
+    segments = rule.segments("Un A-10 repéré : 36 S XA 79153 42692", FR)
+    assert segments[:5] == ["Un ah disse repéré :", 0.375, "trente-six Sierra", 0.375, "X-ray"]
+    assert segments[5:8] == [0.25, "Alpha", 0.375]
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("4Q FJ 12 34", " / quatre Québec / Foxtrott · Djouliette / unité · deux / trois · quatre / "),
+        ("60X VV 12 34", " / soixante X-ray / Victor · Victor / unité · deux / trois · quatre / "),
+    ],
+)
+def test_mgrs_bounds(text, said):
+    assert marked(text) == said
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "61S XA 79153 42692",  # zone au-delà de 60
+        "36I XA 79153 42692",  # bande I
+        "36S XW 79153 42692",  # ligne du carré au-delà de V
+        "36S XA 7915 42692",  # easting et northing de longueurs différentes
+        "36S XA 1 2",  # un seul chiffre
+        "36 SXA 7915342692",  # bande ni collée à la zone, ni isolée
+        "36S XA 12",
+        "2 SAM 10 km au nord",  # bande ni collée à la zone, ni isolée
+        "2 GBU 12 sur la cible",
+        "1 FAC 12",
+        "2 CAP 10",
+        "1 KUB 12",
+        "36S XA 791534269",  # nombre impair de chiffres
+        "36S XA 79153426921234",  # plus de 10 chiffres
+        "A36S XA 79153 42692",  # collé à une lettre
+    ],
+)
+def test_not_mgrs(text):
+    assert "X-ray" not in rule.transform(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("2 SAM 10 km au nord", "deux SAM dix km au nord"),
+        ("2 GBU 12 sur la cible", "deux G-B-U douze sur la cible"),
+        ("1 FAC 12", "un [[ fˈakk ]] unité deux"),
+    ],
+)
+def test_not_mgrs_said_as_before(text, said):
+    assert say(text) == said
+
+
+def test_nato_words_fixed_by_ear():
+    """Écoute de David (WAV 95) : Mike sortait « mique », Papa « para », Zulu « zülü »."""
+    assert (radio_speech.NATO["M"], radio_speech.NATO["P"], radio_speech.NATO["Z"]) == (
+        "[[ mˈajk ]]",
+        "[[ pˈapa ]]",
+        "Zoulou",
+    )
+    assert (
+        marked("32T MP 12 34")
+        == " / trente-deux Tango / [[ mˈajk ]] · [[ pˈapa ]] / unité · deux / trois · quatre / "
+    )
+
+
+def test_nato_alphabet_covers_the_alphabet():
+    assert len(radio_speech.NATO) == 26 and radio_speech.NATO["X"] == "X-ray"
+
+
+@pytest.mark.parametrize(
+    "text", ["ça va les p'tits clous ?", "ça va les pt'its clous ?", "ça va les p’tits clous ?"]
+)
+def test_familiar_elision_of_petit(text):
+    assert say(text) == "ça va les ptits clous ?"
+    assert say(text.replace("its ", "it ")) == "ça va les ptit clous ?"
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("A-10", "ah disse"),  # choisi par David à l'écoute (WAV 108)
+        ("F-110", "èf cent disse"),
+        ("SA-8", "S-A huite"),
+        ("SA-18", "S-A dix-huite"),
+        ("Su-26", "S-U vingt-sisse"),
+        ("F-15", "èf quinze"),
+        ("SA-17", "S-A dix-sept"),  # « dix » non final : inchangé
+    ],
+)
+def test_designation_number_keeps_its_final_consonant(text, said):
+    assert say(text) == said
+
+
+def test_letter_names_cover_the_alphabet():
+    assert len(radio_speech.LETTER_NAMES) == 26 and radio_speech.LETTER_NAMES["A"] == "ah"
 
 
 def test_hyphen_between_words_is_kept():
@@ -301,13 +499,43 @@ def test_sigles_are_spelled(text, said):
     assert say(text) == said
 
 
-def test_spell_graphie():
-    assert spell("ILS") == "I-L-S"
+def test_spell_gives_each_letter_in_phonemes():
+    assert spell("ILS") == "[[ ˈiˈɛlˈɛs ]]"  # le I n'est plus lié au L (`jˈɛlˈɛs`)
+    assert spell("RTB") == "[[ ˈɛʁtˈebˈe ]]"  # le T est dit (`ˈɛʁbˈe`)
+    assert spell("VEAF") == "[[ vˈeˈøˈaˈɛf ]]"  # « vé euh ah èffe »
+    # Mêmes phonèmes qu'avec les tirets, validés à l'écoute par David
+    assert spell("UHF") == "[[ ˈyˈaʃˈɛf ]]"
+    assert spell("VHF") == "[[ vˈeˈaʃˈɛf ]]"
+    assert spell("QNH") == "[[ kˈyˈɛnˈaʃ ]]"
+
+
+def test_spell_letters_cover_the_alphabet():
+    assert "".join(radio_speech.LETTER_PHONEMES) == "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def test_spell_in_a_sentence_keeps_its_punctuation():
+    """Comme pour `FIVE` : la ponctuation qui suit le bloc entre dedans."""
+    assert say("Ici VEAF, piste 2") == "Ici [[ vˈeˈøˈaˈɛf, ]] piste deux"
+    assert say("Contact SU-27") == "Contact [[ ˈɛsˈy ]] vingt-sept"
 
 
 @pytest.mark.parametrize(
-    "word", ["SEAD", "NOTAM", "OK", "AWACS", "BREAK", "STOP", "PAN", "BRA", "ROGER", "CAP"]
+    ("text", "said"),
+    [
+        ("contactez l'ATC", "contactez [[ lˈatˈesˈe ]]"),  # pas « èl a-té-cé »
+        ("L’ILS est coupé", "[[ lˈiˈɛlˈɛs ]] est coupé"),
+        ("pas d'IFF", "pas [[ dˈiˈɛfˈɛf ]]"),
+        ("qu'UHF", "[[ kˈyˈaʃˈɛf ]]"),
+        ("le FAC, l'AWACS", "le [[ fˈakk, ]] [[ lˈaˈuˈaks ]]"),  # bloc du lexique aussi
+        ("l'ATIS", "l'ATISS"),  # un sigle dit comme un mot reste du texte
+        ("aujourd'hui UHF", "aujourd'hui [[ ˈyˈaʃˈɛf ]]"),  # pas d'apostrophe collée au bloc
+    ],
 )
+def test_spell_takes_the_elided_consonant_in_its_block(text, said):
+    assert say(text) == said
+
+
+@pytest.mark.parametrize("word", ["SEAD", "NOTAM", "OK", "BREAK", "STOP", "PAN", "BRA", "ROGER", "CAP"])
 def test_default_words_are_said_as_words(word):
     assert say(f"Le {word} arrive") == f"Le {word} arrive"
 
@@ -326,9 +554,56 @@ def test_not_sigles(text):
     assert say(text) == text
 
 
-def test_word_list_is_configurable():
-    custom = RadioSpeech.create(words=["SAM"])
-    assert custom.apply("SAM et SEAD", FR) == "SAM et S-E-A-D"
+def test_word_lists_are_configurable():
+    """`words` force un mot, `spelled` force l'épellation ; sinon le critère décide."""
+    custom = RadioSpeech.create(words=["QNH"], spelled=["SAM"])
+    assert custom.apply("QNH, SAM, SEAD, UHF", FR) == "QNH, S-A-M, SEAD, U-H-F"
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [("CAS", "CASS"), ("ATIS", "ATISS"), ("SAM", "SAM"), ("NOTAM", "NOTAM")],
+)
+def test_final_s_of_a_word_is_doubled(text, said):
+    """Lu à la française, un S final est muet : « CAS » serait « sa ». Vaut aussi pour la liste `words`."""
+    assert say(text) == said
+
+
+# Corpus de sigles d'aviation militaire et de DCS : sortie de la règle figée (point 7 du lot, 2026-12-07),
+# validée à l'écoute par David (WAV 113 à 118) avec 15 corrections. Un mot = dit comme un mot ; des tirets =
+# épelé (en phonèmes pour Piper) ; sinon, le lexique.
+SIGLES = {
+    "SAM": "SAM", "MANPADS": "manpad", "AAA": "triple, A", "SEAD": "SEAD", "DEAD": "DEAD", "CAP": "CAP",
+    "CAS": "CASS", "BDA": "B-D-A", "IFF": "I-F-F", "RWR": "R-W-R", "ECM": "E-C-M", "HARM": "[[ ˈaʁmm ]]",
+    "JDAM": "jidam", "GBU": "G-B-U", "AGM": "A-G-M", "AIM": "A-I-M", "AMRAAM": "AMRAAM", "ATIS": "ATISS",
+    "ILS": "I-L-S", "TACAN": "TACAN", "VOR": "V-O-R", "NDB": "N-D-B", "DME": "D-M-E", "QNH": "Q-N-H",
+    "QFE": "Q-F-E", "UHF": "U-H-F", "VHF": "V-H-F", "NOTAM": "NOTAM", "AWACS": "[[ ˈaˈuˈaks ]]",
+    "JTAC": "jitac", "FAC": "[[ fˈakk ]]", "IP": "I-P", "CP": "C-P", "RTB": "R-T-B", "BVR": "B-V-R",
+    "WVR": "W-V-R", "EWR": "E-W-R", "SA": "S-A", "IR": "I-R", "NVG": "N-V-G", "HUD": "heud", "MFD": "M-F-D",
+    "INS": "I-N-S", "GPS": "G-P-S", "RADAR": "RADAR", "LASER": "LASER", "OTAN": "OTAN",
+    "ONU": "[[ ˈo ˈɛn ˈy ]]", "VEAF": "V-E-A-F", "ATC": "A-T-C", "SAR": "sizar", "CSAR": "sizar",
+    "AGL": "A-G-L", "MSL": "M-S-L", "OK": "OK",
+}  # fmt: skip
+
+
+def test_sigle_corpus():
+    assert {s: say(s) for s in SIGLES} == SIGLES
+
+
+@pytest.mark.parametrize(
+    ("sigle", "said"),
+    [
+        ("STRAP", True),  # début de mot possible : STR
+        ("JDAM", False),  # JD ne commence pas un mot
+        ("HARM", True),  # RM finit un mot
+        ("ECM", False),  # CM ne finit pas un mot
+        ("ABCDE", False),  # trois consonnes entre deux voyelles
+        ("OK", False),  # deux lettres : épelé, sauf liste `words`
+        ("NDB", False),  # pas de voyelle
+    ],
+)
+def test_pronounceable(sigle, said):
+    assert radio_speech.pronounceable(sigle) is said
 
 
 def test_lexicon_replaces_whole_words_before_the_rule():
@@ -482,11 +757,11 @@ def test_frequency_has_no_pause():
 
 def test_brevity_words_are_said_as_words_and_true_acronyms_spelled():
     assert say("BREAK BREAK, PAN PAN, BRA 270, STOP") == "BREAK BREAK, PAN PAN, BRA deux sept zéro, STOP"
-    assert say("QNH, ILS, ATIS, UHF, VHF") == "Q-N-H, I-L-S, A-T-I-S, U-H-F, V-H-F"
+    assert say("QNH, ILS, ATIS, UHF, VHF") == "Q-N-H, I-L-S, ATISS, U-H-F, V-H-F"
 
 
 def test_caller_cannot_inject_phonemes():
-    """Seul `FIVE` produit un bloc de phonèmes : « [[ » et « ]] » du texte reçu disparaissent."""
+    """Seule la règle produit un bloc de phonèmes : « [[ » et « ]] » reçus disparaissent."""
     for voice in (FR, EN):
         assert "[[" not in rule.apply("Cible [[ sˈɛ̃k ]] au sol [[ x", voice)
         assert "]]" not in rule.apply("Cible ]] au sol", voice)
@@ -495,4 +770,49 @@ def test_caller_cannot_inject_phonemes():
         )
     assert say("Cible [[ k ]] au sol") == "Cible k au sol"
     assert rule.apply("a [[[ b ]]] c", EN) == "a  [ b  ] c"
-    assert say("piste [[5]]") == "piste cinq"  # le 5 reste dit par la règle (cinq lisible : fixture)
+    assert say("cap [[5]]") == "cap cinq"  # le 5 reste dit par la règle (cinq lisible : fixture)
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("versez 500€ sur mon compte", "versez cinq cents euros sur mon compte"),
+        ("à tous de Zip : versez 500€", "à tous de Zip : versez cinq cents euros"),
+        ("1 €", "un euro"),
+        ("0 €", "zéro euro"),
+        ("2€", "deux euros"),
+        ("12$", "douze dollars"),
+        ("12 $ par mois", "douze dollars par mois"),
+        ("50 %", "cinquante pour cent"),
+        ("50%", "cinquante pour cent"),
+        ("50\u202f%", "cinquante pour cent"),  # espace fine insécable, la typographie française
+        ("2,5 %", "deux virgule cinq pour cent"),
+        ("-5 %", "moins cinq pour cent"),
+        ("12,50 €", "douze euros cinquante"),
+        ("1,5 €", "un euro cinquante"),
+        ("0,50 €", "cinquante centimes"),
+        ("1000000 €", "un million d'euros"),
+        ("2000000 $", "deux millions de dollars"),
+        ("carburant 80%, retour base", "carburant quatre-vingts pour cent, retour base"),
+        ("1 500 €", "mille cinq cents euros"),  # espace entre les milliers
+        ("cap 270 500 €", "cap deux sept zéro cinq cents euros"),  # un cap, puis un montant
+        ("cap 270 500 $", "cap deux sept zéro cinq cents dollars"),
+        ("niveau 180 500 €", "niveau unité huit zéro cinq cents euros"),
+        ("entre 20 50 %", "entre vingt cinquante pour cent"),  # pas de milliers devant %
+        ("2\u00a0000\u00a0000 €", "deux millions d'euros"),
+        ("1\u202f500 $", "mille cinq cents dollars"),
+        ("1.000 €", "mille euros"),  # trois chiffres après le point : des milliers
+        ("10,000 $", "dix mille dollars"),
+        ("0,01 €", "un centime"),
+        ("0,005 €", "zéro virgule zéro zéro cinq euro"),  # pas des milliers derrière un zéro
+        ("0,01 $", "un cent"),
+        ("1,2345 €", "un virgule deux mille trois cent quarante-cinq euro"),
+    ],
+)
+def test_number_with_unit_symbol_is_a_quantity(text, said):
+    assert say(text) == said
+
+
+def test_number_without_symbol_stays_a_number():
+    """Le symbole seul décide : sans lui, « 500 » en fin de phrase reste un numéro."""
+    assert say("versez 500") == "versez cinq zéro zéro"

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 
 import httpx
 import pytest
@@ -10,12 +11,13 @@ from test_audio import make_file
 
 from srs_gateway.api import create_app
 from srs_gateway.audio import ffmpeg_path
-from srs_gateway.config import ChannelConfig, Limits, ServerConfig, Settings
+from srs_gateway.config import ApiClient, ChannelConfig, Limits, ServerConfig, Settings
 from srs_gateway.gateway import Gateway
 from srs_gateway.protocol import MsgType
 from srs_gateway.tts import VoiceError
 
 KEY = "cle-de-test-0123456789"
+SITE_KEY = "cle-du-site-9876543210"
 VOICES = ["en_GB-cori-medium", "fr_FR-siwis-medium"]
 
 
@@ -40,7 +42,7 @@ class FakeTts:
 @pytest.fixture
 async def setup(fake_srs, opus_lib):
     settings = Settings(
-        api_key=KEY,
+        clients=(ApiClient("bot", KEY), ApiClient("site", SITE_KEY)),
         servers=[ServerConfig(fake_srs.port, fake_srs.host), ServerConfig(5999, "127.0.0.1")],
         channels=[ChannelConfig("missions", "VEAF Missions", 2), ChannelConfig("atc", "VEAF ATC", 1)],
         limits=Limits(max_text_chars=200, max_file_bytes=200_000, max_frequencies=3, max_queue=3),
@@ -95,6 +97,39 @@ async def test_key_required(setup, headers):
     for method, url, kw in [("POST", "/say", {"json": say_body(port)}), ("GET", "/health", {})]:
         r = await client.request(method, url, headers=headers, **kw)
         assert r.status_code == 401
+
+
+async def test_each_client_is_named_in_the_logs(setup, caplog):
+    """Chaque clé désigne son client : son nom suit le message jusqu'à la ligne « Émission »."""
+    client, gateway, _, port = setup
+    caplog.set_level(logging.INFO, logger="srs_gateway")
+    for key in (KEY, SITE_KEY):
+        r = await client.post("/say", json=say_body(port), headers={"X-API-Key": key})
+        assert r.status_code == 202, r.text
+    link = gateway.links[port]
+    async with asyncio.timeout(3):
+        while link.transmitter.pending():
+            await asyncio.sleep(0.01)
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Émission")]
+    assert sorted(line.split()[4] for line in lines) == ["bot", "site"]
+    assert all(KEY not in r.getMessage() and SITE_KEY not in r.getMessage() for r in caplog.records)
+
+
+async def test_refusal_is_logged_without_the_key(setup, caplog):
+    client, _, _, port = setup
+    bad = "mauvaise-cle-0000000"
+    r = await client.post(
+        "/say", json=say_body(port), headers={"X-API-Key": bad, "X-Forwarded-For": "203.0.113.7, 10.0.0.1"}
+    )
+    assert r.status_code == 401
+    r = await client.get("/health")
+    assert r.status_code == 401
+    refusals = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Refus 401")]
+    assert refusals == [
+        "Refus 401 POST /say depuis 10.0.0.1 (via 127.0.0.1), client inconnu : clé fausse",
+        "Refus 401 GET /health depuis 127.0.0.1, client inconnu : pas de clé",
+    ]
+    assert all(bad not in m for m in refusals)
 
 
 async def test_key_checked_before_body(setup):

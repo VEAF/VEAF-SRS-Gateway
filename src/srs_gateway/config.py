@@ -1,4 +1,4 @@
-"""Configuration : un fichier TOML hors git, et la clé d'API dans l'environnement ou un fichier à part."""
+"""Configuration : un fichier TOML hors git ; les clés d'API dans l'environnement (ou un fichier à part)."""
 
 from __future__ import annotations
 
@@ -8,16 +8,19 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .radio_speech import DEFAULT_LEXICON, DEFAULT_PAUSES, DEFAULT_WORDS, Pause, RadioSpeech
+from .radio_speech import DEFAULT_LEXICON, DEFAULT_PAUSES, DEFAULT_SPELLED, DEFAULT_WORDS, Pause, RadioSpeech
 
 ENV_CONFIG = "SRS_GATEWAY_CONFIG"
 ENV_API_KEY = "SRS_GATEWAY_API_KEY"
 DEFAULT_CONFIG = Path("config.toml")
 DEFAULT_VOICE = "fr_FR-siwis-medium"
 MIN_KEY_LENGTH = 16
+LEGACY_CLIENT = "default"  # nom du client de la clé unique, quand la configuration ne déclare aucun client
 
 _VOICE_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 _CHANNEL_ID = re.compile(r"^[a-z0-9_-]{1,32}$")
+_CLIENT_NAME = _CHANNEL_ID
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class ConfigError(ValueError):
@@ -43,6 +46,14 @@ DEFAULT_CHANNEL = ChannelConfig("missions", "VEAF Missions", 3)
 
 
 @dataclass(frozen=True)
+class ApiClient:
+    """Un appelant de l'API : son nom (journaux) et sa clé (jamais affichée)."""
+
+    name: str
+    key: str = field(repr=False)
+
+
+@dataclass(frozen=True)
 class Limits:
     max_text_chars: int = 1000
     max_file_bytes: int = 10 * 1024 * 1024
@@ -54,7 +65,7 @@ class Limits:
 
 @dataclass(frozen=True)
 class Settings:
-    api_key: str
+    clients: tuple[ApiClient, ...]
     servers: list[ServerConfig]
     channels: list[ChannelConfig] = field(default_factory=lambda: [DEFAULT_CHANNEL])
     default_channel: str = DEFAULT_CHANNEL.id
@@ -70,12 +81,14 @@ class Settings:
     limits: Limits = field(default_factory=Limits)
     speech: RadioSpeech = field(default_factory=RadioSpeech.create)
     log_level: str = "INFO"
+    warnings: tuple[str, ...] = ()  # à journaliser au démarrage, une fois la journalisation en place
 
     def server(self, srs_port: int) -> ServerConfig | None:
         return next((s for s in self.servers if s.srs_port == srs_port), None)
 
 
 def _read_api_key(gateway: dict, base: Path) -> str:
+    """Clé unique, sans section [[clients]] : `SRS_GATEWAY_API_KEY`, sinon `gateway.api_key_file`."""
     key = os.environ.get(ENV_API_KEY, "").strip()
     if not key and (key_file := gateway.get("api_key_file")):
         path = Path(key_file)
@@ -90,6 +103,44 @@ def _read_api_key(gateway: dict, base: Path) -> str:
     if len(key) < MIN_KEY_LENGTH:
         raise ConfigError(f"clé d'API trop courte (au moins {MIN_KEY_LENGTH} caractères)")
     return key
+
+
+def _clients(raw, gateway: dict, base: Path) -> tuple[tuple[ApiClient, ...], tuple[str, ...]]:
+    """Section [[clients]] : un nom et la variable d'environnement de sa clé (`key_env`).
+
+    Sans section : la clé unique (`SRS_GATEWAY_API_KEY` ou `api_key_file`), sous le nom `default`.
+    Rend aussi les avertissements à journaliser au démarrage.
+    """
+    if raw is None:
+        return (ApiClient(LEGACY_CLIENT, _read_api_key(gateway, base)),), ()
+    if not isinstance(raw, list) or not raw:
+        raise ConfigError("[[clients]] doit être une liste de blocs, au moins un")
+    clients, used_envs = [], set()
+    for c in raw:
+        if not isinstance(c, dict):
+            raise ConfigError("[[clients]] doit être une liste de blocs")
+        name, key_env = c.get("name"), c.get("key_env")
+        if not isinstance(name, str) or not _CLIENT_NAME.match(name):
+            raise ConfigError(f"nom de client invalide : {name!r} (minuscules, chiffres, - et _)")
+        if not isinstance(key_env, str) or not _ENV_NAME.match(key_env):
+            raise ConfigError(f"client {name} : key_env doit être un nom de variable d'environnement")
+        key = os.environ.get(key_env, "").strip()
+        if not key:
+            raise ConfigError(f"client {name} : clé absente (variable {key_env})")
+        if len(key) < MIN_KEY_LENGTH:
+            raise ConfigError(f"client {name} : clé trop courte (au moins {MIN_KEY_LENGTH} caractères)")
+        clients.append(ApiClient(name, key))
+        used_envs.add(key_env)
+    if len({c.name for c in clients}) != len(clients):
+        raise ConfigError("deux clients ont le même nom")
+    if len({c.key for c in clients}) != len(clients):
+        raise ConfigError("deux clients ont la même clé : chaque client a sa propre clé")
+    warnings = []
+    if os.environ.get(ENV_API_KEY, "").strip() and ENV_API_KEY not in used_envs:
+        warnings.append(f"{ENV_API_KEY} est ignorée : la configuration déclare des [[clients]]")
+    if gateway.get("api_key_file"):
+        warnings.append("gateway.api_key_file est ignoré : la configuration déclare des [[clients]]")
+    return tuple(clients), tuple(warnings)
 
 
 def _positive_int(value, what: str) -> int:
@@ -116,13 +167,17 @@ MAX_PAUSE_S = 10.0
 
 
 def _speech(raw: dict) -> RadioSpeech:
-    """Section [speech] : sigles dits comme un mot (`words`), remplacements (`[speech.lexicon]`),
+    """Section [speech] : sigles toujours dits comme un mot (`words`) ou toujours épelés (`spelled`),
+    remplacements (`[speech.lexicon]`),
     silences d'une coordonnée (`pause_symbol`, `pause_group`, `pause_lat_lon`)."""
     if not isinstance(raw, dict):
         raise ConfigError("[speech] doit être une section")
     words = raw.get("words", list(DEFAULT_WORDS))
     if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() for w in words):
         raise ConfigError("speech.words doit être une liste de mots")
+    spelled = raw.get("spelled", list(DEFAULT_SPELLED))
+    if not isinstance(spelled, list) or not all(isinstance(w, str) and w.strip() for w in spelled):
+        raise ConfigError("speech.spelled doit être une liste de mots")
     lexicon = raw.get("lexicon", DEFAULT_LEXICON)
     if not isinstance(lexicon, dict) or not all(
         isinstance(k, str) and k.strip() and isinstance(v, str) for k, v in lexicon.items()
@@ -134,7 +189,12 @@ def _speech(raw: dict) -> RadioSpeech:
         if not isinstance(value, int | float) or isinstance(value, bool) or not 0 <= value <= MAX_PAUSE_S:
             raise ConfigError(f"speech.{key} doit être un nombre de secondes entre 0 et {MAX_PAUSE_S:g}")
         pauses[pause] = float(value)
-    return RadioSpeech.create([w.strip() for w in words], {k.strip(): v for k, v in lexicon.items()}, pauses)
+    return RadioSpeech.create(
+        [w.strip() for w in words],
+        {k.strip(): v for k, v in lexicon.items()},
+        pauses,
+        [w.strip() for w in spelled],
+    )
 
 
 def load_settings(path: Path | None = None) -> Settings:
@@ -213,8 +273,10 @@ def load_settings(path: Path | None = None) -> Settings:
     if default_channel not in {c.id for c in channels}:
         raise ConfigError(f"canal par défaut inconnu : {default_channel}")
 
+    clients, warnings = _clients(raw.get("clients"), gateway, base)
     return Settings(
-        api_key=_read_api_key(gateway, base),
+        clients=clients,
+        warnings=warnings,
         servers=servers,
         channels=channels,
         default_channel=default_channel,

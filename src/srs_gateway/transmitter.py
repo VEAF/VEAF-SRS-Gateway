@@ -53,6 +53,7 @@ class Message:
     audio: Callable[[], Awaitable[np.ndarray]]
     channel: str = "missions"
     label: str = ""
+    client: str = "?"  # client de l'API qui a envoyé le message, pour les journaux
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
 
 
@@ -215,9 +216,11 @@ class ServerTransmitter:
         await conn.set_state(message.coalition, freqs_hz[0], message.modulations[0], message.position)
         await asyncio.sleep(self.settle_s)
         log.info(
-            "Émission %s par « %s » sur %s (%s), coalition %d, émetteur « %s » : %d trames, %.1f s, %s",
-            message.id, conn.name, self.label, ", ".join(f"{f:g}" for f in message.frequencies_mhz),
-            message.coalition, message.name, len(frames), len(frames) * FRAME_MS / 1000, message.label,
+            "Émission %s du client %s par « %s » sur %s (%s), coalition %d, émetteur « %s » : %d trames, "
+            "%.1f s, %s",
+            message.id, message.client, conn.name, self.label,
+            ", ".join(f"{f:g}" for f in message.frequencies_mhz), message.coalition,
+            message.name, len(frames), len(frames) * FRAME_MS / 1000, message.label,
         )  # fmt: skip
         loop = asyncio.get_running_loop()
         start = loop.time()

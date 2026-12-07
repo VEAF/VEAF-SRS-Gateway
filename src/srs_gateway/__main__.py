@@ -28,6 +28,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Configuration : {e}", file=sys.stderr)
         return 2
     logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s : %(message)s")
+    log = logging.getLogger("srs_gateway")
+    for warning in settings.warnings:
+        log.warning("Configuration : %s", warning)
+    log.info("Clients de l'API : %s", ", ".join(c.name for c in settings.clients))
     try:
         opus_lib = load_library(settings.opus_library)
         cache = PcmCache(settings.cache_dir, settings.cache_max_mb * 1024 * 1024)
@@ -41,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
             settings.limits.max_audio_seconds,
         )
     except (OpusError, VoiceError, OSError) as e:
-        logging.getLogger("srs_gateway").error("Démarrage impossible : %s", e)
+        log.error("Démarrage impossible : %s", e)
         return 2
     app = create_app(Gateway(settings, tts, opus_lib))
     uvicorn.run(

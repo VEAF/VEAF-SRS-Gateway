@@ -30,6 +30,7 @@ Plus de shell dans la chaîne : pas besoin de les nettoyer pour le shell, mais l
 ## Bot → passerelle (HTTP)
 
 Authentification : en-tête `X-API-Key`. URL de base et clé dans la configuration du plugin (jamais dans le dépôt).
+Chaque client de l'API (le bot, le site) a sa propre clé : la passerelle sait ainsi qui envoie chaque message (voir « Clients et clés »).
 Le serveur SRS visé est désigné par son port (`srs_port`) ; la passerelle a la table port → hôte dans sa configuration.
 
 `POST /say` (JSON) :
@@ -102,6 +103,20 @@ Il remplace la dernière phrase sur la file de l'ajout (bis).
 
 Cette partie ne change pas le contrat : elle dit comment la passerelle l'applique.
 
+### Clients et clés
+
+La configuration déclare les clients de l'API, chacun avec un nom et la variable d'environnement de sa clé (`[[clients]]`, `name`, `key_env` : voir le README).
+Une clé reçue est comparée en temps constant à toutes les clés déclarées, à chaque requête.
+La requête est attribuée au client dont elle porte la clé :
+
+- le nom du client apparaît dans la ligne « Émission » de chaque message de `/say` et `/play` : `Émission 0eaf07769a6e du client bot par « VEAF Missions 1 » sur …` ;
+- un refus est journalisé sans la clé reçue : `Refus 401 POST /say depuis 203.0.113.7 (via 172.18.0.5), client inconnu : clé fausse` (la dernière adresse de `X-Forwarded-For`, puis l'adresse du pair entre parenthèses).
+  **Seule l'adresse du pair (« via … ») est toujours fiable.** Quand le pair est nginx-proxy (réseau `webproxy`), l'adresse en tête est celle que le proxy a vue. Sur un appel direct (`127.0.0.1:8090`, réseau Docker), l'en-tête vient entièrement de l'appelant, et l'adresse en tête peut être inventée.
+
+Sans section `[[clients]]`, une seule clé est acceptée (`SRS_GATEWAY_API_KEY`), sous le nom `default`.
+Une clé fait au moins 16 caractères ; deux clients ne peuvent pas avoir la même clé (le service ne démarre pas).
+La réponse ne change pas : `401`, « clé absente ou fausse », quel que soit le client.
+
 ### Ordre des contrôles
 
 1. Clé (`401`), avant toute lecture du corps.
@@ -138,7 +153,7 @@ Un `400` ne renvoie jamais le texte reçu : il peut venir d'un marqueur F10.
 
 ### Parler radio
 
-Avant la synthèse, la passerelle réécrit le texte comme un opérateur le dirait à la radio : c'est la règle « parler radio » (`src/srs_gateway/radio_speech.py`, version 3).
+Avant la synthèse, la passerelle réécrit le texte comme un opérateur le dirait à la radio : c'est la règle « parler radio » (`src/srs_gateway/radio_speech.py`, version 8).
 Elle vaut pour tous les canaux et toutes les requêtes `/say` dont la voix est française (`fr_…`).
 Avec une voix d'une autre langue, le texte part tel quel : la règle produit des mots français.
 Le contrat ne change pas : le champ `text` reste le texte écrit, et les journaux gardent ce texte-là.
@@ -149,41 +164,57 @@ Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), 
 | Écrit | Dit | Source |
 |---|---|---|
 | `1` dans un numéro | « unité » | manuel §1-C1 |
-| `5` dans un numéro | « cinq », donné à Piper en phonèmes, k doublé (`[[ sˈɛ̃kk ]]`) ; une ponctuation qui suit entre dans le bloc (`[[ sˈɛ̃kk, ]]`), sinon Piper la perd. Une quantité (« cinq minutes ») reste écrite en lettres | choix de David à l'écoute (2026-12-07) : la voix `fr_FR-siwis-medium` dit le k final de « cinq » quatre fois plus faible que celui de « lac », on entendait « sein » |
-| `cap 060`, `piste 31`, `QNH 1013`, `transpondeur 2000`, `squawk 7700`, `radiale 182` | un numéro, chiffre par chiffre, zéro de tête compris : « zéro six zéro », « trois unité », « unité zéro unité trois », « deux zéro zéro zéro » | manuel §1-E ; décision de David (2026-12-07) pour `QNH 1000` et `transpondeur 2000`, dits chiffre par chiffre et non « mille » |
+| `5` dans un numéro | « cinq », donné à Piper en phonèmes, k doublé, accent secondaire (`[[ sˌɛ̃kk ]]`) ; une ponctuation qui suit entre dans le bloc (`[[ sˌɛ̃kk, ]]`), sinon Piper la perd. Une quantité (« cinq minutes ») reste écrite en lettres | choix de David à l'écoute (2026-12-07) : la voix `fr_FR-siwis-medium` dit le k final de « cinq » quatre fois plus faible que celui de « lac », on entendait « sein ». Avec l'accent tonique (`sˈɛ̃kk`), elle le disait 4 demi-tons plus haut que les autres chiffres, « comme si elle le criait » ; l'accent secondaire le ramène à leur hauteur, k gardé |
+| `cap 060`, `transpondeur 2000`, `squawk 7700`, `radiale 182` | un numéro, chiffre par chiffre, zéro de tête compris : « zéro six zéro », « deux zéro zéro zéro » | manuel §1-E ; décision de David (2026-12-07) pour `transpondeur 2000`, dit chiffre par chiffre et non « deux mille » |
+| `QNH 1013`, `QFE 998`, `QNH 29.92`, `QNH 2992`, `QNH 1013 hPa`, `QNH 29.92 inHg` | « QNH mille treize hectopascals », « QFE neuf cent quatre-vingt-dix-huit hectopascals », « QNH vingt-neuf point quatre-vingt-douze pouces » : le calage en mots, avec son unité. Des pouces : une valeur de 25 à 35 avec deux décimales, 4 chiffres de 2500 à 3500, ou une unité de pouces écrite (`inHg`, `pouces`) ; des hectopascals sinon. Une unité écrite (`hPa`, `hectopascals`, `inHg`, `pouces`) n'est pas doublée | décision de David (2026-12-07), contraire au manuel §1-E (chiffre par chiffre) |
 | `10 minutes`, `2345 pieds`, `250 nœuds`, `15 nm`, `1 minute` | une quantité, en mots : « dix minutes », « deux mille trois cent quarante-cinq pieds », « deux cent cinquante nœuds », « quinze nm », « une minute » | décision de David (2026-12-07) |
 | `niveau 100`, `niveau 180`, `FL350` | « cent », « unité huit zéro », « trois cinq zéro » : chiffre par chiffre, sauf un multiple de cent dit en mots | manuel §1-E (« niveau 100 : niveau cent », « niveau 180 : niveau unité huit zéro ») |
 | `118.000`, `118.050`, `118,1` | « unité unité huit décimale zéro », « … décimale zéro cinq », « … décimale unité » : les zéros de fin tombent, une décimale reste | manuel §1-F |
 | `N30°33.345 E032°45.444` | « Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, Est zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre » | décision de David (2026-12-07) ; dite lentement, voir plus bas |
 | `N41°36'12"` | « … trois six minutes unité deux secondes » | même règle |
 | `N3645.252 E02536.525` | format DCS sans signe degré (DDMM.mmm, DDDMM.mmm), dit comme `N36°45.252 E025°36.525` ; les décimales sont exigées | même règle |
+| `36 S XA 79153 42692`, `36SXA7915342692`, `36S XA 7915 4269` | « trente-six Sierra · X-ray · Alpha · sept · neuf · unité · cinq · trois · quatre · deux · six · neuf · deux » : coordonnée MGRS, la zone en mots, la bande et le carré en alphabet OTAN, easting et northing chiffre par chiffre ; dite lentement comme une coordonnée géographique (silence de groupe entre zone et bande, carré, easting, northing ; silence de symbole entre les deux lettres du carré et entre les chiffres). Reconnue seulement si : zone 1 à 60, bande C à X sans I ni O, collée à la zone (`36S`) ou isolée par des espaces des deux côtés (`36 S XA`), carré colonne A à Z et ligne A à V sans I ni O, easting et northing de même longueur (2 à 5 chiffres) ; « 2 SAM 10 km » ou « 2 GBU 12 » ne sont pas pris pour du MGRS | décision de David (2026-12-07) |
 | `trafic 11 heures` | « onze heures » : une quantité ; c'est aussi le code horaire du manuel | manuel §1-E |
+| `500€`, `1 €`, `12,50 €`, `0,50 €`, `12$`, `50 %`, `2,5 %`, `1 500 €`, `1.000 €` | « cinq cents euros », « un euro », « douze euros cinquante », « cinquante centimes », « douze dollars », « cinquante pour cent », « deux virgule cinq pour cent », « mille cinq cents euros », « mille euros » : un nombre suivi de `€`, `$` ou `%`, collé ou séparé par une espace, est une quantité, et le symbole se dit en mots. Devant `€` ou `$`, une espace entre les milliers est comprise (sauf après un mot de numéro : `cap 270 500 €` est un cap, puis un montant), et trois chiffres après le point ou la virgule sont des milliers | décision de David (2026-12-07) : `500€` se disait « cinq zéro zéro », le symbole n'étant pas vu comme un mot |
 | `14h30`, `9h05`, `14h`, `1h` | « quatorze heures trente », « neuf heures cinq », « quatorze heures », « une heure » : une heure de 0 à 23 h, minutes facultatives ; `48h` reste « quarante-huit h » | décision de David (2026-12-07) |
 | `-15°C`, `180°`, `vent 180 degrés` | « moins unité cinq degrés », « unité huit zéro degrés » : un nombre de degrés est un numéro | manuel §1-E |
-| `F-16`, `F16`, `Enfield 1-1`, `Enfield 11` | « F unité six », « Enfield unité unité » : un code ou un indicatif | règle des nombres |
+| `A-10`, `F-16`, `B-52`, `MiG-29`, `Su-27`, `SA-6` | « ah disse », « èf seize », « bé cinquante-deux », « Mig vingt-neuf », « S-U vingt-sept », « S-A sisse » : une désignation d'avion ou de système (1 à 3 majuscules, ou un préfixe de la liste `MiG`, `Su`, `Mi`, `Ka`, `Tu`, `Il`, `Yak`, `An`, `Be` ; un tiret ; un nombre ; `Uzi-1` n'en est pas une) se dit lettres puis nombre en mots. Une lettre seule se dit par son nom (« ah », « bé », « èf »… : seul, « A » serait lu comme le verbe) ; des majuscules restent un sigle, épelé ; `MiG` et `Yak` se disent comme un mot (`MiG` écrit « Mig » pour Piper, sinon « mi jé ») ; les autres préfixes de la liste sont épelés (« S-U », « M-I », « K-A »…), choix de David à l'écoute ; le nombre garde sa consonne finale, que Piper tait devant une consonne (« un dix repéré » : `dˈi`) : `10` s'écrit « disse » (choix de David à l'écoute), `6` « sisse » et `8` « huite » (mesurés sur les phonèmes : `sˈi`, `yˈi` sinon) | décision de David (2026-12-07) : « A-10 » se disait « A … unité zéro » |
+| `piste 13`, `piste 09L`, `runway 27R` | « piste treize », « piste neuf L », « runway vingt-sept R » : le numéro de piste en mots, zéro de tête ôté ; la lettre collée (L, R, C) se dit par son nom | décision de David (2026-12-07), contraire au manuel §1-E (chiffre par chiffre) |
+| `F16`, `Enfield 1-1`, `Enfield 11` | « F unité six », « Enfield unité unité » : un code ou un indicatif | règle des nombres |
 | `3 bandits`, `1 cible` | « trois bandits », « une cible » : suivi d'un mot, on compte quelque chose | règle des nombres |
-| `VHF`, `UHF` | épelés, lettres reliées par des tirets : `V-H-F` | manuel §1-C2 et §1-D |
-| `SEAD`, `NOTAM`, `OK`, `AWACS` ; `BREAK`, `STOP`, `PAN`, `ROGER`, `BRA`, `BOGEY`… | comme un mot : sigles qui se prononcent, mots de procédure radio et de brevity | liste `speech.words` |
+| `VHF`, `UHF`, `QNH`, `GBU`, `IFF`, `RTB` | épelés, chaque lettre par son nom, donné à Piper en phonèmes (graphie plus bas) : un sigle qui ne se prononce pas (critère plus bas) | manuel §1-C2 et §1-D ; usage français, décision de David (2026-12-07) |
+| `SAM`, `SEAD`, `NOTAM`, `OTAN`, `ATIS`, `CAS` | comme un mot : un sigle qui se prononce (critère plus bas). Un S final est redoublé (`CASS`, `ATISS`) : lu à la française, il serait muet (« sa », « ati ») | usage français, décision de David (2026-12-07) |
+| `VEAF`, `ILS`, `ONU`, `VOR`, `INS`, `AIM` | épelés, bien qu'ils se prononcent selon le critère : l'usage les épelle | liste `speech.spelled` ; `AIM` ajouté à l'écoute de David (2026-12-07) |
+| `OK` ; `BREAK`, `STOP`, `PAN`, `ROGER`, `BRA`, `BOGEY`… | toujours comme un mot, quoi que dise le critère : mots de procédure radio et de brevity | liste `speech.words` |
+| `AAA`, `MANPADS`, `JDAM`, `HUD`, `SAR`, `CSAR` | « triple, A » (la virgule sépare le A, sinon « tripla »), « manpad », « jidam », « heud », « sizar », « sizar » | lexique par défaut ; corrections de David à l'écoute du corpus (2026-12-07) |
+| `FAC`, `HARM` | `[[ fˈakk ]]`, `[[ ˈaʁmm ]]` : en phonèmes, consonne finale doublée. Les phonèmes d'espeak étaient justes, mais la voix affaiblissait la consonne (« fa », « ahreuh ») ; même remède que pour le k de « cinq » | lexique par défaut ; écoute de David (2026-12-07) |
+| `AWACS` | `[[ ˈaˈuˈaks ]]`, « a-ou-akss » : la voix avalait le w de `awˈaks` (« ahacs ») ; un u accentué le remplace | lexique par défaut ; WAV 124, choisi parmi 119 à 124 (2026-12-07) |
+| `ONU` | `[[ ˈo ˈɛn ˈy ]]`, « o-èn-u » : épelé, ses voyelles se liaient (« oh nue ») ; une espace entre les lettres, dans le bloc, les sépare | lexique par défaut ; WAV 126, choisi à l'écoute par David parmi 125 à 129 (2026-12-07) |
 | `JTAC` | « jitac » (sinon Piper dit « jeutac ») | lexique par défaut, choisi à l'oreille par David |
+| `p'tit`, `p'tits`, `pt'it`, `pt'its` (apostrophe droite ou typographique) | écrits « ptit », « ptits » pour Piper, qui les dit « pti » ; sinon il dit « pitit » ou épelle « pé té i » | lexique par défaut (2026-12-07) |
 
 Ce que le manuel ne tranche pas, décidé ici :
 
+- **Un sigle se dit comme un mot s'il se prononce, épelé sinon** (usage français, décision de David du 2026-12-07). Le critère (`pronounceable`) est déterministe : au moins 3 lettres dont une voyelle (A, E, I, O, U, Y) ; avant la première voyelle, une seule consonne ou un début de mot possible (BL, BR, CH, CL, CR, DR, FL, FR, GL, GR, PH, PL, PR, SC, SK, SL, SM, SN, SP, ST, SW, TH, TR, VR, WR, SCR, SPR, STR) ; au plus deux consonnes de suite entre deux voyelles ; après la dernière voyelle, au plus deux consonnes, et deux seulement si elles finissent un mot (CK, CS, CT, KS, LD, LK, LM, LS, LT, MP, MS, ND, NG, NK, NS, NT, PS, RC, RD, RG, RK, RM, RN, RS, RT, SK, SP, ST, TS). Il a été choisi sur un corpus de 54 sigles d'aviation militaire et de DCS, figé dans `tests/test_radio_speech.py` (`SIGLES`). Ce qu'il rate passe par `speech.spelled` (toujours épelé), `speech.words` (toujours un mot) ou le lexique. Un sigle dit comme un mot est lu à la française : son S final, muet, est redoublé (`CAS` → `CASS`) ; une voyelle lue à la française (`HUD` : « ud ») ou une consonne que la voix affaiblit (`FAC`, `HARM`) passe par le lexique. Le corpus a été validé à l'écoute par David le 2026-12-07 (WAV 113 à 118), avec 15 corrections appliquées en version 8.
 - **Un sigle, c'est 2 à 5 majuscules sans accent, seules** (pas collées à une minuscule : `MiG` reste un mot). Un mot de 6 majuscules ou plus (« ATTENTION ») se lit comme un mot : c'est un mot écrit en capitales, pas un sigle. Raison : un message de mission écrit en capitales ne doit pas être épelé mot à mot ; les sigles de la radio tiennent en 5 lettres.
-- **Une quantité se dit en mots, un numéro chiffre par chiffre** (décision de David du 2026-12-07). Un nombre est une quantité quand il est suivi d'une unité (pieds, ft, mètres, nœuds, kt, minutes, secondes, heures, milles, nm, km, collée ou non : `12km`, `1h`). Un nombre est un numéro quand il suit un mot de numéro (cap, piste, QNH, QFE, transpondeur, squawk, code, radiale, « sur »), quand il a un zéro de tête, quand il est collé à des lettres devant (`F16`) ou relié par un tiret (`1-1`), ou quand il est suivi de « degrés ». Le niveau suit le manuel : chiffre par chiffre, sauf un multiple de cent. Les mots de quantité au féminin (minute, seconde, heure, cible) font « une », « vingt et une ».
+- **Une quantité se dit en mots, un numéro chiffre par chiffre** (décision de David du 2026-12-07). Un nombre est une quantité quand il est suivi d'une unité (pieds, ft, mètres, nœuds, kt, minutes, secondes, heures, milles, nm, km, collée ou non : `12km`, `1h`). Un nombre est un numéro quand il suit un mot de numéro (cap, transpondeur, squawk, code, radiale, « sur »), quand il a un zéro de tête, quand il est collé à des lettres devant (`F16`) ou relié par un tiret (`1-1`), ou quand il est suivi de « degrés ». Le niveau suit le manuel : chiffre par chiffre, sauf un multiple de cent. Les mots de quantité au féminin (minute, seconde, heure, cible) font « une », « vingt et une ».
 - **Un nombre sans unité ni mot de numéro** : suivi d'un mot, c'est une quantité (« 3 bandits » : on compte quelque chose) ; seul ou en fin de phrase, c'est un numéro (« Enfield 11 », « Mission 12 »). Raison : un nombre isolé, dans un message de mission, est presque toujours un indicatif ou un repère ; un nombre devant un nom compte ce nom. Pour forcer l'autre lecture, écrire l'unité ou le mot de numéro.
 - **Un nombre décimal est un numéro** (`118.050` : « décimale zéro cinq »), sauf suivi d'une unité : `1,05 km` se dit « un virgule zéro cinq km ».
 - **Au-delà de 999 999 999**, un nombre se dit chiffre par chiffre, même devant une unité.
 - **Les décimales d'une coordonnée se disent toutes**, zéros de fin compris : elles portent la précision. Celles d'une fréquence ou d'un Mach suivent le manuel §1-F (zéros de fin omis).
 - **Le point et la virgule sont tous deux des séparateurs décimaux** : `118.1` et `118,1` se disent pareil. Ne pas écrire de séparateur de milliers (`3,500` se dirait « trois décimale cinq »).
+- **Alphabet OTAN** (MGRS) : écrit pour que la voix le dise bien. Lus tels quels, six mots sortent mal ; ils sont écrits `Foxtrott`, `Inndia`, `Djouliette`, `Novèmbeur`, `Roméo`, `Iouniform`, et `Québec` avec son é. À l'écoute de David (2026-12-07), trois autres sortaient faux : Mike « mique », Papa « para », Zulu « zülü ». Ils sont donnés en phonèmes, `[[ mˈajk ]]` et `[[ pˈapa ]]`, et écrits `Zoulou`.
 - **« Est » s'écrit « Èst » pour Piper** : écrit « Est », la voix le prononce comme le verbe (« è »).
 
-Graphie d'un sigle épelé, choisie à l'oreille par David le 2026-12-07 avec `fr_FR-siwis-medium` : **lettres reliées par des tirets** (`U-H-F`). Les autres graphies essayées, dans des phrases, ont été rejetées : points, noms de lettres (« vé-e-a-èf »), lettres synthétisées une par une puis recollées.
+Graphie d'un sigle épelé, depuis la version 8 (2026-12-07) : **un bloc de phonèmes**, le nom de chaque lettre à la suite, sans espace (`VEAF` → `[[ vˈeˈøˈaˈɛf ]]`, table `LETTER_PHONEMES`). Avec des tirets (`V-E-A-F`, version 7), espeak lisait le sigle comme un texte et perdait des lettres : le T de `R-T-B` (`ˈɛʁbˈe`, « air bé ») et de `A-T-C` (`asˈe`), le E de `V-E-A-F` (`ə`), le I de `I-L-S` lié au L (`jˈɛlˈɛs`, « y laisse »). Les phonèmes de chaque lettre sont ceux qu'espeak donne pour son nom ; E est `ø` (« euh »). `UHF`, `VHF` et `QNH` reçoivent exactement les phonèmes d'avant, validés à l'écoute. Une élision collée au sigle entre dans le bloc (`l'ATC` → `[[ lˈatˈesˈe ]]`) : seul devant le bloc, « l' » serait lu comme la lettre L (« èl »).
+
+Historique : graphies essayées en version 7, dans des phrases, à l'oreille de David avec `fr_FR-siwis-medium` ; les tirets avaient été retenus, les points, les noms de lettres en texte (« vé-e-a-èf ») et les lettres synthétisées une par une avaient été rejetés.
 
 | Graphie | Ce que fait Piper |
 |---|---|
 | `VEAF` | « vif » : lu comme un mot anglais ; `UHF` donne « uf » |
 | `V E A F` | une lettre par mot : pause anormale entre les lettres (« VH … F ») |
-| `V-E-A-F` | **retenue** : `UHF` et `VHF` sont parfaits. Limites connues : une voyelle suivie d'une lettre qui commence par une voyelle se lie (`I-L-S` → « yèlès ») ; `VEAF` sonne « vaf », d'où le conseil d'éviter ce sigle dans les messages pour le moment ; `JTAC` passe par le lexique (« jitac ») |
+| `V-E-A-F` | retenue en version 7 : `UHF` et `VHF` sont parfaits. Limites connues : une voyelle suivie d'une lettre qui commence par une voyelle se lie (`I-L-S` → « yèlès ») ; `VEAF` sonne « vaf », d'où le conseil d'éviter ce sigle dans les messages pour le moment ; `JTAC` passe par le lexique (« jitac ») |
 | `V.E.A.F` | rejetée à l'écoute : « vaf », « vachef » |
 
 Une coordonnée se dit lentement, pour laisser au pilote le temps de noter (décision de David du 2026-12-07).
@@ -203,9 +234,10 @@ Les fréquences et les autres nombres n'ont pas de silence.
 
 `[speech]` dans la configuration :
 
-- `words` : sigles dits comme un mot. La liste du fichier remplace celle par défaut : `SEAD`, `JTAC`, `NOTAM`, `OK`, `AWACS`, `BREAK`, `STOP`, `PAN`, `ROGER`, `WILCO`, `COPY`, `CHECK`, `CLEAR`, `ABORT`, `HOLD`, `BRA`, `BOGEY`, `CLEAN`, `FENCE`, `ANGEL`, `TALLY`, `BLIND`, `BINGO`, `JOKER`, `MERGE`, `SPIKE`, `NAKED`, `GROUP`, `LEAD`, `TRAIL`, `HOT`, `COLD`, `BEAM`, `DRAG`, `CAP`. Un mot de 6 lettres ou plus n'est jamais épelé, il n'a pas besoin d'y être (`MAYDAY`, `SPLASH`).
+- `spelled` : sigles toujours épelés, même s'ils se prononcent selon le critère. Par défaut : `VEAF`, `ILS`, `ONU`, `VOR`, `INS`. La liste du fichier remplace celle par défaut.
+- `words` : sigles toujours dits comme un mot, même si le critère les épellerait. La liste du fichier remplace celle par défaut : `SEAD`, `JTAC`, `NOTAM`, `OK`, `AWACS`, `BREAK`, `STOP`, `PAN`, `ROGER`, `WILCO`, `COPY`, `CHECK`, `CLEAR`, `ABORT`, `HOLD`, `BRA`, `BOGEY`, `CLEAN`, `FENCE`, `ANGEL`, `TALLY`, `BLIND`, `BINGO`, `JOKER`, `MERGE`, `SPIKE`, `NAKED`, `GROUP`, `LEAD`, `TRAIL`, `HOT`, `COLD`, `BEAM`, `DRAG`, `CAP`. Un mot de 6 lettres ou plus n'est jamais épelé, il n'a pas besoin d'y être (`MAYDAY`, `SPLASH`).
 - `pause_symbol`, `pause_group`, `pause_lat_lon` : les silences d'une coordonnée, en secondes, de 0 à 10.
-- `[speech.lexicon]` : remplacements mot pour mot, appliqués avant la règle, pour imposer une prononciation. Par défaut : `JTAC = "jitac"`. Une section dans le fichier remplace ce défaut en entier. Le texte de remplacement passe ensuite par la règle.
+- `[speech.lexicon]` : remplacements mot pour mot, appliqués avant la règle, pour imposer une prononciation. Par défaut : `JTAC = "jitac"`, `AAA = "triple A"`, `MANPADS = "manpad"` et les formes de « p'tit » (voir le tableau). Une section dans le fichier remplace ce défaut en entier. Le texte de remplacement passe ensuite par la règle.
 
 ### Canaux et connexions
 

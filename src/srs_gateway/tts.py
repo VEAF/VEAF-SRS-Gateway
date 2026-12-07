@@ -55,7 +55,7 @@ def _load_piper_voice(model: Path, threads: int):
     """Charge une voix Piper avec une session ONNX limitée à `threads` threads.
 
     `PiperVoice.load` crée une session avec les réglages par défaut (autant de threads que de cœurs) :
-    on construit la session nous-mêmes. Sur docker2 (CPU kvm64, vCPU partagés avec DCS), un thread
+    on construit la session nous-mêmes. Sur docker2 (vCPU partagés avec DCS), un thread
     étale la charge au lieu d'occuper les 4 vCPU (mesure S1 bis, `docs/ETUDE.md` §10).
     """
     import onnxruntime
