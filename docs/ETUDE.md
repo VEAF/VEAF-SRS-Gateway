@@ -1,0 +1,561 @@
+# Étude — passerelle SRS VEAF
+
+Date : 2026-12-07.
+Statut : étude, rien n'est implémenté.
+Nom de travail du projet : `VEAF-SRS-Gateway` (voir décision D1).
+
+## 0. Résumé
+
+La passerelle est un service persistant qui parle le protocole de SRS sans lancer `DCS-SR-ExternalAudio.exe`.
+Elle sert trois usages, livrés dans cet ordre : (a) parler par TTS, (b) écouter et transcrire, (c) client SRS dans le navigateur.
+
+Ce que la lecture du code de SRS 2.4.1.0 change par rapport à l'idée de départ :
+
+1. Le protocole est simple : du JSON ligne par ligne en TCP, et des paquets Opus en UDP sur le même port. Aucun chiffrement réseau.
+2. Le serveur SRS ne contrôle ni la portée ni la ligne de vue : c'est le client qui reçoit qui les calcule. Un émetteur sans position est entendu partout.
+3. Depuis la 2.3.x, SRS a un **mode Gateway** prévu pour ce genre d'outil : un client marqué `Gateway` reçoit toutes les transmissions du serveur, toutes fréquences et coalitions. Le même mode permet de déclarer des clients « virtuels » sur une seule connexion. C'est exactement ce qu'il faut pour (b) et (c).
+4. Le mot de passe EAM ne sert pas à la passerelle : le serveur croit la coalition que le client déclare, et la sécurité par coalition est désactivée sur les 6 serveurs VEAF.
+5. Un projet existant fait déjà SRS + STT + TTS : **SkyEye** (Go, MIT, actif). Il sert de référence et de mesure, pas forcément de base.
+
+Reco assumée : un **service Python autonome** (asyncio + FastAPI), installé sur la machine des serveurs DCS, avec une connexion SRS par serveur en mode Gateway, la TTS par **Piper** et la STT par **faster-whisper** dans un process séparé.
+Le détail et les alternatives sont au §5 ; les décisions à prendre sont dans la conclusion.
+
+## Sources lues
+
+- SRS : dépôt `ciribob/DCS-SimpleRadioStandalone`, commit `d71501c` du 2026-11-28, licence GPL-3.0. Fichiers cités par leur chemin dans ce dépôt.
+- Version SRS en production : 2.4.1.0 sur les 6 serveurs (relevé par l'API du bot le 2026-12-07).
+- Réglages SRS VEAF : `VEAF-Servers/users/veaf/Saved Games/*/Config/SRS.cfg`.
+- VMCT : `src/scripts/veaf/veafRadio.lua` (`_transmitViaSRS`), `src/scripts/community/DCS-SimpleTextToSpeech.lua`.
+- DCSServerBot VEAF : `Scripts/net/DCSServerBot/DCSServerBot.lua` (`dcsbot.sendBotTable`), `services/music`.
+- Site : `VEAF/website-2026`, branche `main` du 2026-12-06 (FastAPI, Vue 3, Leaflet, JWT).
+- SkyEye : dépôt `dharmab/skyeye`, `pkg/simpleradio`, `docs/ADMIN.md`.
+- Métadonnées GitHub (licence, dernière activité) relevées par l'API GitHub le 2026-12-07.
+
+Ce qui n'est pas sourcé est marqué « estimation » ou « à mesurer ».
+
+---
+
+## 1. Le protocole SRS
+
+### 1.1 Vue d'ensemble
+
+Un client SRS ouvre deux canaux vers le **même port** du serveur (5002, 5102, 5202, 5302, 5402, 5502 chez VEAF) :
+
+| Canal | Transport | Contenu |
+|---|---|---|
+| Synchro | TCP | Messages JSON, un par ligne (`\n`), UTF-8 |
+| Voix | UDP | Paquets binaires : Opus + fréquences + identifiants |
+
+Il n'y a **aucun chiffrement** ni authentification au niveau réseau.
+Le champ « Encryption » des paquets voix simule le chiffrement des radios en jeu ; ce n'est pas de la cryptographie.
+
+Sources : `Common/Network/Client/TCPClientHandler.cs`, `Common/Network/Server/UDPVoiceRouter.cs` (écoute UDP sur `GetServerPort()`).
+
+### 1.2 Synchro TCP
+
+Format : `NetworkMessage` sérialisé en JSON (`System.Text.Json`, noms de propriétés en PascalCase), suivi de `\n`.
+Source : `Common/Models/NetworkMessage.cs`.
+
+Champs : `Client`, `MsgType`, `Clients`, `ServerSettings`, `ExternalAWACSModePassword`, `Version`.
+
+Types de messages (`MsgType`, entier) :
+
+| Valeur | Nom | Sens |
+|---|---|---|
+| 0 | UPDATE | Métadonnées d'un client, sans radios |
+| 1 | PING | Maintien de connexion |
+| 2 | SYNC | Le client s'annonce ; le serveur répond avec la liste des clients et ses réglages |
+| 3 | RADIO_UPDATE | Métadonnées + radios d'un client |
+| 4 | SERVER_SETTINGS | Réglages du serveur |
+| 5 | CLIENT_DISCONNECT | Un client est parti |
+| 6 | VERSION_MISMATCH | Version refusée |
+| 7 | EXTERNAL_AWACS_MODE_PASSWORD | Demande EAM ; réponse avec la coalition obtenue |
+| 8 | EXTERNAL_AWACS_MODE_DISCONNECT | Sortie volontaire du mode EAM |
+| 9 | GATEWAY_CLIENT_FULL_UPDATE | Déclare ou met à jour un client virtuel (mode Gateway) |
+| 10 | GATEWAY_CLIENT_METADATA_UPDATE | Métadonnées d'un client virtuel |
+| 11 | GATEWAY_CLIENT_DISCONNECT | Retire un client virtuel |
+
+Déroulé d'une connexion (`TCPClientHandler.ClientSyncLoopAsync`) :
+
+1. Le client ouvre le TCP et envoie `SYNC` avec son état (`SRClientBase` : `ClientGuid`, `Name`, `Coalition`, `RadioInfo`, `LatLngPosition`, `AllowRecord`, `Seat`, `Gateway`…).
+2. Le serveur répond `SYNC` avec tous les clients connectés, ses réglages et sa version, puis diffuse le nouveau client aux autres.
+3. Ensuite, le client envoie `RADIO_UPDATE` quand ses radios changent, `UPDATE` quand ses métadonnées changent, et au moins un message toutes les 180 s (`Constants.CLIENT_UPDATE_INTERVAL_LIMIT`).
+4. Le client reçoit en continu les `UPDATE`, `RADIO_UPDATE` et `CLIENT_DISCONNECT` des autres : il tient donc l'annuaire de qui est sur quelle fréquence.
+
+Le `ClientGuid` est un « ShortGuid » de 22 caractères ASCII (`Common/Models/ShortGuid.cs`).
+
+Le serveur ne déconnecte pas un client inactif : `LastMessageReceived` est écrit mais jamais lu (`SRSClientSession.cs`).
+Le délai d'inactivité de 600 s est un réglage **du client** (`GlobalSettingsStore.cs`, `IdleTimeOut`), donc à notre main.
+
+### 1.3 Voix UDP
+
+Mise en route (`Common/Network/Client/UDPVoiceHandler.cs`) :
+
+1. Le client envoie au port UDP du serveur un paquet de 22 octets : son GUID en ASCII.
+2. Le serveur note l'adresse source comme port voix du client et renvoie les mêmes 22 octets.
+3. Le client répète ce ping toutes les 15 s ; il refait la mise en route s'il ne reçoit rien pendant 42 s.
+
+Format d'un paquet voix (`Common/Models/UDPVoicePacket.cs`, entiers en little-endian) :
+
+| Segment | Champ | Taille |
+|---|---|---|
+| En-tête | Longueur totale du paquet | 2 octets (UInt16) |
+| | Longueur de l'audio | 2 octets (UInt16) |
+| | Longueur du bloc fréquences | 2 octets (UInt16) |
+| Audio | Trame Opus | variable |
+| Fréquences (×N) | Fréquence en Hz | 8 octets (double) |
+| | Modulation (0 AM, 1 FM, 2 INTERCOM, 3 DISABLED, 4 HAVEQUICK, 5 SATCOM, 6 MIDS, 7 SINCGARS) | 1 octet |
+| | Chiffrement simulé (0 = aucun) | 1 octet |
+| Fixe | UnitId | 4 octets (UInt32) |
+| | Numéro de paquet | 8 octets (UInt64) |
+| | Nombre de retransmissions | 1 octet |
+| | GUID du client d'origine de la transmission | 22 octets ASCII |
+| | GUID du client émetteur | 22 octets ASCII |
+
+Un paquet porte **plusieurs fréquences** : une seule trame audio part sur toutes à la fois.
+Le serveur identifie l'émetteur par les 22 derniers octets.
+
+### 1.4 Opus
+
+- Encodage côté émetteur : 16 kHz, mono, trames de 40 ms (640 échantillons), mode `Voip` de libopus.
+  Sources : `Common/Constants.cs` (`MIC_SAMPLE_RATE`, `MIC_INPUT_AUDIO_LENGTH_MS`), `DCS-SR-ExternalAudio/Audio/AudioGenerator.cs` (`OpusEncoder.Create(16000, 1, Application.Voip)`).
+- Débit : celui par défaut de libopus, rien n'est forcé dans ExternalAudio.
+- Décodage côté récepteur : à 48 kHz mono (`Common/Audio/Providers/AudioProvider.cs`), avec un tampon de gigue de 50 ms (`Constants.JITTER_BUFFER`).
+- Cadence d'émission : un paquet toutes les 40 ms, soit 25 paquets par seconde (`ExternalAudioClient.SendAudioAsync`).
+
+Point important pour la STT : les effets radio (bruit, filtre, saturation) sont appliqués **à la réception**, par chaque client.
+Le paquet transporte la voix du micro, au plus débruitée par le préprocesseur Speex de l'émetteur : c'est le meilleur cas pour la reconnaissance.
+Source : la chaîne d'effets est dans `Common/Audio/Providers/ClientEffectsPipeline.cs`, appelée par le mixage de réception `RadioMixingProvider.cs`.
+
+### 1.5 Versions
+
+- Le serveur refuse un client de version inférieure à `1.9.0.0` (`UpdaterChecker.MINIMUM_PROTOCOL_VERSION`), et le client refuse un serveur de version inférieure.
+  Il n'y a pas de refus d'un client plus récent.
+- La passerelle doit envoyer un champ `Version`. Envoyer la version du serveur cible (2.4.1.0) est le choix le plus sûr.
+- Le drapeau `Gateway` date de la 2.3.2.0 (commit « Add a new Gateway flag » du 2025-09-28, release 2.3.2.0 du même jour).
+- Les clients virtuels (`GATEWAY_CLIENT_*`) arrivent avec les commits « DIS Gateway changes » (2025-11-23) et « Finish DIS support » (2025-12-28) ; première release qui les contient probablement : 2.3.4.0 du 2026-01-04 (à confirmer, déduit des dates).
+- VEAF tourne en 2.4.1.0 : tout est disponible.
+
+Risque : les serveurs SRS VEAF sont en `autoupdate: true` (config du bot).
+Une mise à jour de SRS peut casser la passerelle sans prévenir. Voir §9, risques.
+
+---
+
+## 2. Rejoindre un serveur hors DCS
+
+### 2.1 Ce que fait vraiment le serveur
+
+Lecture de `Common/Network/Server/ServerSync.cs` et `UDPVoiceRouter.cs` :
+
+- **Coalition** : le serveur enregistre la coalition que le client déclare dans `SYNC` ou `RADIO_UPDATE`, sans la contrôler.
+  Le mot de passe EAM ne sert qu'à transformer un mot de passe en coalition (bleu = 2, rouge = 1) ; un client peut aussi déclarer sa coalition directement.
+- **Routage d'un paquet voix** : pour chaque autre client, le serveur l'envoie si :
+  1. la fréquence est une fréquence « lobby globale » (`GLOBAL_LOBBY_FREQUENCIES`), ou le destinataire est marqué `Gateway` ;
+  2. sinon, si la sécurité par coalition est désactivée ou si les coalitions sont égales, et si une radio du destinataire peut entendre cette fréquence, cette modulation et ce chiffrement (`RadioInfo.CanHearTransmission`).
+- Les fréquences de test (`TEST_FREQUENCIES`) renvoient le paquet **à l'émetteur seul** : c'est un écho.
+- Le serveur ignore l'audio d'un spectateur (coalition 0) si `SPECTATORS_AUDIO_DISABLED` est vrai, et l'audio d'un client mis en sourdine.
+- Le serveur **ne vérifie pas** que l'émetteur a une radio réglée sur la fréquence où il parle.
+
+### 2.2 Portée et ligne de vue
+
+Elles sont calculées **par le client qui reçoit** (`DCS-SR-Client/Audio/Managers/UDPClientAudioProcessor.cs`, `HasLineOfSight` et `InRange`).
+Si l'émetteur ou le récepteur n'a pas de position valide, le client considère que le signal passe.
+Le client qui reçoit doit aussi connaître l'émetteur dans son annuaire : `InRange` rend « faux » pour un GUID inconnu.
+
+Conséquences :
+
+- Une émission de la passerelle **sans position** est entendue par tous les pilotes réglés sur la fréquence, quelle que soit la distance.
+- Avec une position (`LatLngPosition`), comme le fait VMCT aujourd'hui (`-L -O -A`), la portée et le relief jouent comme pour un vrai poste.
+- Pour écouter, la passerelle n'a aucun calcul de portée à faire : elle reçoit tout ce que le serveur lui route.
+
+### 2.3 Réglages des serveurs VEAF
+
+Relevé dans les 6 `SRS.cfg` (mots de passe non reproduits ici) :
+
+| Réglage | Valeur | Effet pour la passerelle |
+|---|---|---|
+| `EXTERNAL_AWACS_MODE` | True partout | Inutile pour la passerelle (voir 2.1) |
+| `COALITION_AUDIO_SECURITY` | False partout | Tout client entend toutes les coalitions |
+| `SPECTATORS_AUDIO_DISABLED` | false partout | Un émetteur coalition 0 est relayé |
+| `LOS_ENABLED`, `DISTANCE_ENABLED` | True, sauf private2 | Calcul côté pilote ; joue si on envoie une position |
+| `GLOBAL_LOBBY_FREQUENCIES` | 248.22, 30.0, 127.0 | Entendues de tous |
+| `TEST_FREQUENCIES` | 108.00 (247.2, 120.3 sur private2) | Écho : idéal pour un premier test sans déranger personne |
+| `TRANSMISSION_LOG_ENABLED` | false | Le journal natif du serveur est coupé |
+
+### 2.4 Ce qu'il faut pour entendre et émettre
+
+**Entendre une fréquence donnée**, deux façons :
+
+1. Client normal : déclarer des radios réglées sur les fréquences voulues dans `RadioInfo.radios`. Limite : 11 radios, dont la n° 0 est l'intercom (`Constants.MAX_RADIOS`).
+2. Client `Gateway = true` : le serveur envoie tout ; la passerelle trie elle-même. Aucune limite de fréquences.
+
+**Émettre** : être connecté (SYNC fait, sinon les pilotes ne connaissent pas le GUID), avoir fait la mise en route UDP, puis envoyer les paquets toutes les 40 ms avec la liste des fréquences.
+Coalition : celle qui convient au message (0 spectateur, 1 rouge, 2 bleu), sans mot de passe.
+
+**Plusieurs identités sur une connexion** (pour (c)) : la passerelle déclare des clients virtuels par `GATEWAY_CLIENT_FULL_UPDATE`.
+Le serveur les montre aux autres comme des clients normaux, accepte leurs paquets voix venant du port de la passerelle, et ne leur route rien (`if (client.Value.GatewayClient || ip == null) continue;`) : la passerelle distribue elle-même ce qu'ils doivent entendre.
+C'est le mécanisme que SRS a créé pour son pont DIS.
+
+Transparence : la passerelle apparaît dans la liste des clients SRS, sous le nom qu'on lui donne (« VEAF Passerelle » par exemple).
+Les pilotes voient donc qu'une écoute existe.
+
+---
+
+## 3. Clients SRS existants hors de l'exe
+
+Relevé GitHub du 2026-12-07.
+
+| Projet | Langage | Licence | Dernière activité | Ce qu'il fait | Intérêt pour nous |
+|---|---|---|---|---|---|
+| `ciribob/DCS-SimpleRadioStandalone` (Common, ExternalAudio, Mobile) | C# .NET 10 | GPL-3.0 | 2026-11 | Référence du protocole ; client mobile MAUI | Référence absolue ; voir §5 sur la réutilisation |
+| `dharmab/skyeye` (`pkg/simpleradio`) | Go | MIT | 2026-12, v1.10.1 | Bot GCI : client SRS complet, STT whisper.cpp, TTS Piper | La meilleure référence lisible et testée ; mesures STT publiées |
+| `DCS-gRPC/rust-server` (`srs/`) | Rust | AGPL-3.0 | 2026-09 | Module SRS + TTS (cloud et Windows) dans DCS-gRPC | Écarté par David (trop lourd, ne sert pas le site) |
+| `uriba107/HoundTTS` | C++ | MIT | 2026-11 | Extension DLL pour DCS : TTS Piper/SAPI/Azure/Google directement vers SRS | Alternative à (a) seul, côté mission ; ne fait ni (b) ni (c) |
+| `Neodyn/Project-DARKSTAR` | C# | GPL-3.0 | 2026-12 | Assistant vocal qui rejoint SRS en EAM | Jeune (2026-09), à suivre |
+| `neboman11/overlordbot-local` | Python | AGPL-3.0 | 2026-11 | Réécriture d'OverlordBot, « investigation » du protocole | Jeune, 0 étoile ; à lire pour le Python |
+| `GruffyPuffy/dcs-atc` | Python | MIT | 2026-12 | « Petit bricolage » d'ATC d'entraînement sur SRS | Exemple Python léger |
+| `KanikaBreed/dcs-srs-rust` | Rust | GPL-3.0 | 2026-11 | Client radio multiplateforme | Créé il y a 3 semaines |
+| `uriba107/srs-tunes` | Rust | MIT | 2026-02 | Bot musique vers SRS | Exemple d'émission seule |
+| `Fox3Luck/Radio-Mod` | HTML | aucune | 2026-02 | Application web de diffusion audio/TTS vers SRS | Pas de licence : on ne peut rien en reprendre |
+| `shalevohad/DCS-SRS-RecordingClient` | C# | aucune | 2025-10 | Client d'enregistrement | Idem |
+
+Constat :
+
+- Aucune bibliothèque Python de référence, maintenue et adoptée. Les projets Python existants sont récents et confidentiels.
+- Aucun client web SRS ouvert et utilisable.
+- Le DCSServerBot VEAF lance lui aussi l'exe : son service `music` appelle `DCS-SR-ExternalAudio.exe` (`services/music/README.md`). La passerelle pourrait le servir plus tard.
+
+---
+
+## 4. La TTS de `DCS-SR-ExternalAudio.exe`
+
+Source : `DCS-SR-ExternalAudio/Audio/AudioGenerator.cs` et `Client/Program.cs`.
+
+Moteurs :
+
+1. **Local Windows** (`System.Speech`, SAPI) : choix de la voix par nom (`-V`) ou par indices (genre, culture). C'est le moteur par défaut.
+2. **Google Cloud TTS** si on passe un fichier de clés (`-G`), avec SSML possible (`-z`).
+3. **Azure Speech** si on passe clé et région (`-a`).
+4. Lecture d'un **MP3 ou OGG** (`-i`), rééchantillonné en 16 kHz mono.
+
+Chaîne : texte → PCM 16 bits 16 kHz mono → trames Opus de 40 ms → un paquet toutes les 40 ms.
+Valeurs par défaut : culture `en-GB`, genre `female`, coalition 1, port 5002, nom `DCS-STTS`, UnitId 1000.
+
+L'exe ne se connecte qu'en local : l'adresse est fixée à `IPAddress.Loopback`, l'option d'adresse est commentée.
+
+Ce que VMCT envoie aujourd'hui (`veafRadio._transmitViaSRS`) : texte ou fichier, fréquences, modulations, coalition, port, nom, position éventuelle.
+Pas de voix ni de culture : c'est donc la voix SAPI choisie par les défauts (`en-GB`, féminine).
+L'appel passe par `os.execute('start /min …')`, ce qui ouvre une fenêtre et démarre un process .NET à chaque message, et demande de nettoyer le texte des caractères dangereux pour le shell.
+Appelants relevés : `veafRadio.lua`, `veafGroundAI.lua`, `CTLD.lua`, `DCS-SimpleTextToSpeech.lua`.
+
+Ce qu'on peut réutiliser :
+
+- La chaîne audio (16 kHz, Opus Voip, 40 ms) : à reproduire à l'identique.
+- Les moteurs : SAPI n'est accessible qu'en .NET ou par COM sous Windows ; Google et Azure ont des SDK Python.
+- Le code lui-même seulement si la passerelle est en GPL-3.0 (voir D3).
+
+Proposition de moteur pour la passerelle : **Piper** (TTS neuronale locale, hors ligne, rapide sur CPU).
+Voix françaises publiées : `fr_FR-siwis`, `fr_FR-tom`, `fr_FR-upmc`, `fr_FR-gilles`, `fr_FR-mls` (fichier `voices.json` de `rhasspy/piper-voices`, 190 voix au total).
+Le projet Piper a migré vers `OHF-Voice/piper1-gpl` (GPL-3.0, actif) ; l'ancien dépôt `rhasspy/piper` (MIT) est archivé.
+SAPI reste possible en option pour garder les voix actuelles.
+
+---
+
+## 5. Langage et forme recommandés
+
+### 5.1 Ce que la réutilisation du code SRS coûte vraiment
+
+Le code client de SRS (`Common`) est construit autour de singletons : `ConnectedClientsSingleton.Instance`, `SyncedServerSettings.Instance`, `EventBus.Instance`.
+`TCPClientHandler` vide l'annuaire global à sa création.
+On ne peut donc **pas** ouvrir 5 connexions vers 5 serveurs dans un même process avec ce code tel quel.
+Il faut réécrire la couche client dans tous les cas, ou lancer un process par serveur.
+Le protocole est petit : la couche client fait de l'ordre de 600 à 1 000 lignes dans n'importe quel langage (estimation, d'après la taille de `pkg/simpleradio` de SkyEye et des fichiers SRS lus).
+
+### 5.2 Options
+
+**Option A — Python, service autonome (reco).**
+
+- asyncio pour les 5 connexions et la cadence de 40 ms ; FastAPI pour le REST et le WebSocket.
+- Opus par `libopus` (paquet `opuslib` ou équivalent) ; TTS par `piper-tts` ; STT par `faster-whisper` dans un process séparé.
+- Pour : même langage que DCSServerBot et le backend du site (FastAPI, JWT) ; meilleur écosystème STT ; l'outillage VEAF Python existe.
+- Contre : il faut écrire le client SRS (aucune bibliothèque fiable) ; le GIL impose de sortir la STT dans un autre process.
+
+**Option B — .NET 10, service autonome.**
+
+- Reprend le format des paquets et les modèles JSON de SRS presque tels quels.
+- SAPI natif, donc les voix actuelles à l'identique.
+- Contre : la couche client est à réécrire quand même (5.1) ; code GPL-3.0 si on recopie ; STT moins outillée ; langage moins présent chez VEAF.
+
+**Option C — Go, en partant de `pkg/simpleradio` de SkyEye.**
+
+- Client SRS testé et maintenu, licence MIT, STT et TTS déjà branchées.
+- Contre : langage absent chez VEAF ; on suit un projet tiers ; il faut quand même écrire le mode Gateway, le REST et le WebSocket.
+
+**Option D — plugin DCSServerBot.**
+
+- Pour : pas de nouveau service à installer ; accès direct aux événements des missions.
+- Contre : le bot redémarre souvent (mises à jour, `autoupdate`) et couperait les radios ; la STT chargerait le process du bot ; le pont `sendBotTable` reste nécessaire de toute façon. Écarté pour le service ; un **petit** plugin reste utile comme pont (§9, étape a).
+
+### 5.3 Coût de 5 connexions persistantes
+
+- TCP : une socket par serveur ; un `PING` ou une mise à jour au moins toutes les 180 s ; les annuaires reçus font quelques Ko par client et par changement.
+- UDP : un ping de 22 octets toutes les 15 s par serveur.
+- En mode Gateway, la passerelle reçoit **toutes** les transmissions : 25 paquets/s par personne qui parle, de l'ordre de 100 octets chacun, soit quelques dizaines de kbit/s par émetteur actif (estimation, débit Opus non forcé).
+- Émission TTS : 25 paquets/s par message en cours.
+
+Conclusion : la charge réseau et CPU du relais est négligeable devant un serveur DCS. Seule la STT pèse (§6).
+
+---
+
+## 6. STT
+
+### 6.1 Moteur
+
+Reco : **Whisper**, modèle multilingue (pas `.en`), par `faster-whisper` (CTranslate2, licence MIT, actif).
+Alternative : `whisper.cpp` (MIT, actif), celui qu'utilise SkyEye.
+API cloud (OpenAI ou autre) possible, mais elle envoie la voix des membres à un tiers : contraire à la règle « pas plus que ce qu'ils entendent déjà » (voir D6).
+
+### 6.2 Découpage des transmissions
+
+SRS donne le découpage gratuitement : une transmission = une suite de paquets du même émetteur, avec des numéros consécutifs.
+Une transmission se ferme après environ 300 ms sans paquet (valeur à régler).
+Pas besoin de détection d'activité vocale : c'est l'alternat (PTT) qui découpe.
+Chaque transmission donne une ligne de journal : heure, serveur, fréquence(s), modulation, nom de l'émetteur (depuis l'annuaire SRS), coalition, texte.
+
+### 6.3 Besoin CPU/GPU et latence
+
+Mesures publiées par SkyEye (`docs/ADMIN.md`), whisper.cpp, modèle anglais :
+
+| Machine | Modèle | Temps de reconnaissance par message |
+|---|---|---|
+| AMD 5900X | small.en | 1,0 à 2,0 s |
+| AMD 5900X | medium.en | 3,5 à 5 s |
+| EPYC, 4 cœurs dédiés | small.en | 3 à 3,5 s |
+| EPYC, 2 cœurs dédiés | small.en | 5 à 6 s |
+
+SkyEye déconseille la STT sur CPU **sur la même machine que DCS**, et demande au moins 4 cœurs dédiés.
+Sur GPU, environ 2 Go de VRAM suffisent et la cohabitation avec DCS est possible.
+
+Pour VEAF :
+
+- Le modèle multilingue `small` a la même taille que `small.en` ; le temps devrait être du même ordre (à mesurer).
+- `faster-whisper` en int8 est réputé plus rapide que whisper.cpp sur CPU (à mesurer, pas de chiffre sourcé ici).
+- Le journal SITAC tolère quelques secondes de retard : une file d'attente suffit, le temps réel n'est pas requis.
+- Le matériel de la machine DCS n'est pas documenté dans les dépôts : CPU, cœurs libres et GPU sont **inconnus**. Les 5 process DCS occupent 4 à 15 Go de RAM chacun (relevé du 2026-12-07).
+
+### 6.4 Qualité attendue
+
+Favorable : voix propre (pas d'effets radio dans les paquets), transmissions courtes et bien découpées.
+Défavorable : phraséologie, indicatifs, noms de terrains (« Kobuleti », « Batumi »), chiffres épelés, mélange FR/EN dans une même transmission, micros de qualité variable.
+Leviers : forcer la langue par serveur ou par fréquence (la détection automatique se trompe sur les messages courts) ; donner une « invite initiale » avec le vocabulaire (indicatifs VEAF, terrains de la carte, « QNH », « break »).
+SkyEye fait la même chose (`pkg/recognizer/prompt.go`).
+Qualité réelle sur des échanges VEAF : **à mesurer** (spike S2).
+
+---
+
+## 7. Client web
+
+### 7.1 Architecture
+
+```
+Navigateur (Vue, page SITAC)            Passerelle                       Serveur SRS
+  micro → AudioEncoder Opus  ──WSS──▶  vérifie le jeton et les droits ──UDP──▶ paquet voix (client virtuel)
+  haut-parleur ◀ AudioDecoder ◀─WSS──  filtre par fréquences abonnées ◀─UDP──  tout le trafic (mode Gateway)
+```
+
+- Un WebSocket sécurisé par utilisateur, derrière Caddy.
+- Descente : la passerelle reçoit tout en mode Gateway, garde les paquets des fréquences auxquelles l'utilisateur est abonné et les lui envoie tels quels (Opus 16 kHz). Pas de décodage côté serveur.
+- Montée : le navigateur encode en Opus 16 kHz mono, trames de 40 ms, par WebCodecs `AudioEncoder` ; la passerelle met la trame dans un paquet SRS au nom du client virtuel de l'utilisateur.
+- Chaque utilisateur web est un client virtuel (`GATEWAY_CLIENT_FULL_UPDATE`) : les pilotes le voient sous son indicatif, par exemple « WEB Zip ».
+
+WebRTC à la place du WebSocket : moins de latence en cas de pertes (UDP), annulation d'écho incluse, mais il faut un serveur WebRTC (aiortc en Python), STUN, souvent TURN, et plus de code.
+Reco : WebSocket d'abord ; WebRTC seulement si la latence mesurée gêne.
+
+### 7.2 Latence
+
+Estimation, non mesurée : trame 40 ms + tampon de gigue navigateur 50 à 100 ms + réseau + traitement, soit 150 à 300 ms de bout en bout.
+C'est du même ordre qu'un client SRS natif, qui a lui aussi 40 ms de trame et 50 ms de tampon.
+Le TCP du WebSocket ajoute des à-coups si le réseau de l'utilisateur perd des paquets.
+
+### 7.3 Mixage de plusieurs radios
+
+Dans le navigateur, avec Web Audio :
+
+- un décodeur Opus par émetteur en cours ;
+- un `GainNode` par radio (volume), un `StereoPannerNode` par radio (gauche, droite, centre, comme le client SRS) ;
+- en option, un effet « radio » léger (filtre passe-bande, bruit) pour retrouver l'ambiance SRS.
+
+### 7.4 Alternat (push-to-talk)
+
+- Une touche ou un bouton par radio ; l'émission part sur la fréquence de la radio choisie.
+- Comportement à copier de SRS : pas de réception sur la radio qui émet (`IRL_RADIO_TX`).
+- La passerelle refuse un paquet montant si l'utilisateur n'a pas le droit d'émettre sur cette fréquence.
+
+### 7.5 Authentification et permissions
+
+- Le site (FastAPI, JWT déjà en place, rôles Discord liés aux comptes) émet un jeton court, signé, pour la passerelle.
+- Contenu proposé : identifiant du membre, indicatif, serveurs autorisés, droit d'écoute, droit d'émission, éventuellement fréquences autorisées.
+- La passerelle vérifie la signature et la date d'expiration ; elle n'a pas besoin de la base du site.
+- Règle de départ : écoute réservée aux membres VEAF ; émission réservée à un rôle à définir (D8).
+
+Compatibilité navigateurs : WebCodecs avec Opus est disponible dans Chrome et Edge ; Firefox et Safari sont **à vérifier** (spike S3). Repli possible : le navigateur envoie du PCM et la passerelle encode.
+
+---
+
+## 8. Hébergement
+
+### 8.1 Où
+
+Reco : **la passerelle sur la machine des serveurs DCS**.
+
+- Elle parle à SRS par `127.0.0.1`, comme l'exe aujourd'hui : aucun port à ouvrir, aucune latence réseau.
+- Le relais et la TTS consomment peu.
+- Le pont avec DCSServerBot est local.
+
+Exception : la **STT**. Elle tourne dans un process séparé, qui peut rester sur la machine DCS si la mesure (S2) le permet, avec des cœurs réservés, ou partir sur une autre machine.
+Ce worker reçoit les transmissions par le réseau ; la passerelle ne bouge pas.
+
+### 8.2 Exposition
+
+| Point d'accès | Qui l'appelle | Exposition |
+|---|---|---|
+| `POST /say`, `POST /play` | Plugin du bot, en local | `127.0.0.1` seulement, ou derrière Caddy avec clé si un autre outil en a besoin |
+| Journal des transcriptions (lecture) | Backend du site | Derrière Caddy, avec clé d'API, comme la RestAPI de DCSServerBot |
+| WebSocket du client web | Navigateurs des membres | Derrière Caddy en `wss://`, avec le jeton du site |
+
+Aucune clé n'est stockée dans le dépôt : fichier de configuration local hors git, comme pour le bot.
+
+### 8.3 Données personnelles
+
+La transcription crée un écrit horodaté de ce qu'ont dit des joueurs identifiés par leur indicatif.
+À décider avant l'étape (b) : durée de conservation, qui lit le journal, et l'information des joueurs (description des serveurs, règlement).
+Ce n'est pas un avis juridique ; la question relève du RGPD.
+
+---
+
+## 9. Découpage et estimation
+
+Estimations en jours de travail de session, non sourcées, à prendre comme ordre de grandeur.
+
+### Étape a — Parler (TTS)
+
+Contenu :
+
+1. Client SRS : synchro TCP, mise en route UDP, émission, reconnexion automatique, 5 serveurs.
+2. TTS Piper (voix FR et EN), lecture de MP3/OGG, cache des messages répétés.
+3. API REST `POST /say` et `POST /play` (serveur, fréquences, modulations, coalition, nom, position, voix, texte ou fichier).
+4. Plugin DCSServerBot minimal : écoute un événement envoyé par `dcsbot.sendBotTable`, appelle la passerelle.
+5. VMCT : `veafRadio._transmitViaSRS` passe par `dcsbot.sendBotTable` quand le bot est là, et garde `os.execute` en repli.
+6. Service Windows (démarrage auto, journaux).
+
+Charge : 6 à 10 jours.
+Gain immédiat : plus de fenêtre CMD, plus de process lancé par message, plus de texte qui passe par le shell.
+
+### Étape b — Écouter et transcrire
+
+Contenu :
+
+1. Mode Gateway sur les 5 connexions ; tri par fréquence ; assemblage des transmissions.
+2. Worker STT `faster-whisper`, file d'attente, langue et vocabulaire par serveur.
+3. Stockage du journal (base de la passerelle ou base du site) ; API de lecture.
+4. Panneau du journal sur la page SITAC (Vue).
+
+Charge : 8 à 12 jours, plus la décision matérielle (D6).
+Réutilise : le client SRS de l'étape a.
+
+### Étape c — Client web
+
+Contenu :
+
+1. WebSocket, jetons du site, permissions.
+2. Clients virtuels SRS par utilisateur ; relais montant et descendant.
+3. Composant Vue : radios, volumes, stéréo, alternat, indicateur « qui parle ».
+4. Tests de latence et de charge (combien d'auditeurs simultanés).
+
+Charge : 12 à 20 jours.
+Réutilise : la réception Gateway de l'étape b et l'émission de l'étape a.
+
+### Risques
+
+| Risque | Effet | Parade |
+|---|---|---|
+| Mise à jour automatique de SRS qui change le protocole | Passerelle coupée | Tests du format sur des messages réels ; alerte si la version SRS change ; envisager de figer la version |
+| STT trop lourde sur la machine DCS | Les serveurs DCS ralentissent | Mesurer avant (S2) ; cœurs réservés ; machine séparée ou GPU |
+| Qualité de transcription médiocre en FR radio | Journal peu utile | Mesure S2 sur de vrais échanges ; invite de vocabulaire ; modèle `medium` si le matériel suit |
+| Mode Gateway peu utilisé en dehors du pont DIS de SRS | Comportement mal testé | Repli sur un client normal à 10 radios pour l'écoute |
+| Données personnelles | Plainte, gêne des joueurs | Règles de conservation et d'information avant (b) |
+| WebCodecs Opus absent d'un navigateur | Client web inutilisable sur ce navigateur | Repli PCM ; mesure S3 |
+
+---
+
+## 10. Spikes proposés (non lancés)
+
+Aucun spike n'a été lancé : chacun demande un téléchargement ou une action sur un serveur.
+
+- **S1 — Protocole.** Script Python jetable : se connecter à un SRS, faire SYNC et la mise en route UDP, envoyer une phrase Piper sur la fréquence de test 108.00, qui ne revient qu'à l'émetteur. Variante sans toucher la prod : télécharger le serveur SRS 2.4.1.0 et le lancer en local.
+- **S2 — STT.** Télécharger `faster-whisper` et les modèles `small` et `medium` (quelques centaines de Mo) ; mesurer le temps et la qualité sur des transmissions VEAF réelles, sur une machine comparable à celle des serveurs.
+- **S3 — Navigateur.** Page jetable : encoder et décoder de l'Opus 16 kHz en trames de 40 ms avec WebCodecs sur Chrome, Firefox et Safari.
+
+---
+
+## Inconnues restantes
+
+1. Le matériel de la machine DCS : CPU, cœurs libres en soirée, présence d'un GPU.
+2. Le temps et la qualité réels de la STT en français radio (S2).
+3. La prise en charge d'Opus par WebCodecs dans Firefox et Safari (S3).
+4. La première release SRS qui contient les clients virtuels du mode Gateway (déduite des dates : 2.3.4.0).
+5. Le comportement des clients SRS des pilotes face à un client `Gateway` (affichage, éventuels effets de bord), non testé.
+6. L'hébergement du site veaf.org (même machine que DCS ou non), qui décide du chemin entre la passerelle et le backend.
+
+---
+
+## Conclusion — décisions à prendre
+
+**D1 — Nom du dépôt et création sur GitHub.**
+Options :
+- `VEAF-SRS-Gateway` : dit ce que c'est ; « Gateway » est aussi le nom du mode SRS qu'on utilise.
+- `VEAF-Radio` : plus court, mais vague (VMCT a déjà `veafRadio`).
+- `VEAF-SRS-Relay` : met l'accent sur (c), oublie (a) et (b).
+Reco : garder `VEAF-SRS-Gateway`, dépôt public dans l'org VEAF. Je ne le crée qu'avec ton go.
+
+**D2 — Langage.**
+- Python (reco) : même langage que le bot et le site ; meilleure STT ; client SRS à écrire (600 à 1 000 lignes), avec SkyEye et SRS comme références.
+- .NET : voix SAPI à l'identique et modèles SRS proches ; mais client à réécrire quand même (singletons), langage moins présent chez VEAF.
+- Go depuis SkyEye : client SRS déjà testé ; mais langage absent chez VEAF et dépendance à un projet tiers.
+- Plugin du bot : écarté pour le service (redémarrages du bot, charge STT) ; gardé comme simple pont.
+
+**D3 — Licence.**
+- GPL-3.0 (reco) : permet de recopier du code SRS (GPL) et de Piper (GPL) sans souci ; cohérent avec l'écosystème.
+- MIT : plus permissif ; on ne pourrait alors que lire SRS, pas le recopier ; Piper resterait un composant séparé.
+
+**D4 — Mode d'écoute.**
+- Client `Gateway` (reco) : un seul client par serveur reçoit tout ; aucune limite de fréquences ; base naturelle de (c).
+- Client normal à 10 radios : comportement très éprouvé ; limité à 10 fréquences par connexion ; (c) demanderait une connexion SRS par utilisateur web.
+- On ne fait pas (b) : la passerelle reste un émetteur TTS.
+
+**D5 — Moteur TTS.**
+- Piper (reco) : local, gratuit, voix FR et EN correctes, multiplateforme.
+- SAPI : voix identiques à aujourd'hui, Windows seulement, qualité ancienne.
+- Google ou Azure : meilleure qualité, mais clés, coût et texte envoyé à un tiers.
+Les deux premiers peuvent coexister (paramètre « voix »).
+
+**D6 — Où tourne la STT.**
+- CPU de la machine DCS : rien à acheter ; risque de ralentir DCS ; à mesurer d'abord.
+- GPU (sur la machine DCS ou ailleurs) : rapide, cohabite avec DCS ; dépend du matériel disponible.
+- Machine séparée : isole la charge ; coût d'une machine.
+- API cloud : simple ; voix des membres envoyée à un tiers, coût à la minute.
+Reco : mesurer (S2) avant de choisir ; écarter le cloud pour la vie privée.
+
+**D7 — Autoriser les spikes.**
+- S1 sur la fréquence de test 108.00 d'un serveur live (écho à l'émetteur seul, personne n'entend) ou sur un serveur SRS local téléchargé.
+- S2 : téléchargement de faster-whisper et de modèles (quelques centaines de Mo) ; il me faut aussi des enregistrements de vrais échanges VEAF, ou ton accord pour en capter.
+- S3 : page de test locale, sans téléchargement.
+Reco : S1 en local d'abord, puis sur 108.00 ; S2 et S3 avant de figer (b) et (c).
+
+**D8 — Périmètre de l'étape c.**
+- Écoute seule d'abord (reco) : moins de risques, aucun impact sur les pilotes ; l'émission arrive dans un second temps.
+- Écoute et émission d'un coup : le besoin complet ; demande de décider quel rôle Discord peut parler.
+
+**D9 — Données personnelles (avant l'étape b).**
+Durée de conservation du journal, qui le lit, comment les joueurs sont informés.
+Reco : conservation courte (durée d'une mission ou 7 jours), lecture réservée aux membres, une ligne dans la description des serveurs.
