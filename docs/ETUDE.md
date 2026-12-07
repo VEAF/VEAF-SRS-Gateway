@@ -501,11 +501,50 @@ Réutilise : la réception Gateway de l'étape b et l'émission de l'étape a.
 
 ---
 
-## 10. Spikes proposés (non lancés)
+## 10. Spikes
 
-Aucun spike n'a été lancé : chacun demande un téléchargement ou une action sur un serveur.
+### Résultat de S1 (2026-12-07, en local)
 
-- **S1 — Protocole.** Script Python jetable : se connecter à un SRS, faire SYNC et la mise en route UDP, envoyer une phrase Piper sur la fréquence de test 108.00, qui ne revient qu'à l'émetteur. Variante sans toucher la prod : télécharger le serveur SRS 2.4.1.0 et le lancer en local.
+Montage : serveur `SRS-Server-Commandline.exe` 2.4.1.0 de la release officielle, port 5999, sécurité par coalition **activée**, fréquence de test 108.0, EAM activé.
+Client : `spikes/s1_protocol/s1_protocol.py`, environ 350 lignes Python (asyncio, numpy, Opus par la `opus.dll` de la release SRS, Piper 1.9.0 avec la voix `fr_FR-siwis-medium`).
+Quatre clients : émetteur bleu, récepteur bleu et récepteur rouge réglés sur 251.0 AM, client Gateway en coalition 0 sans radio.
+
+Verdict : **15 vérifications sur 15**.
+
+| Test | Résultat |
+|---|---|
+| Connexion, SYNC, mise en route UDP, annuaire | OK, serveur annoncé 2.4.1.0 |
+| T1 émission TTS sur 251.0 AM, coalition bleue | Récepteur bleu : 185/185 paquets ; rouge : 0 ; Gateway : 185/185 ; émetteur : 0 |
+| T2 fréquence de test 108.0 | Écho à l'émetteur 56/56 ; récepteur bleu : 0 ; Gateway : 56/56 |
+| T3 client virtuel `WEB Spike` porté par la connexion Gateway | Visible dans l'annuaire du récepteur bleu ; entendu 69/69 ; pas par le rouge ; retrait propre |
+| T4 mot de passe EAM | Bon mot de passe : coalition 2 ; mauvais : 0 |
+
+Ce que S1 prouve :
+
+- Le protocole décrit aux §1 et §2 est juste, octet par octet : le récepteur relit fréquence, modulation et GUID d'origine.
+- La coalition déclarée sans mot de passe est acceptée : l'émetteur bleu n'a jamais donné de mot de passe et passe la sécurité par coalition.
+- Le client Gateway reçoit tout, toutes coalitions et fréquences, y compris la fréquence de test.
+- Les clients virtuels marchent comme prévu pour (c).
+- Le client Gateway reçoit aussi les paquets de ses propres clients virtuels : la passerelle devra les filtrer.
+- Le TCP du serveur écoute sur `0.0.0.0` même avec `--serverBindIP 127.0.0.1` (seul l'UDP suit l'option), comme le code le laissait prévoir.
+
+Mesures, sur le PC de David (16 threads), à refaire sur docker2 :
+
+| Mesure | Valeur |
+|---|---|
+| Phrase de 7,4 s (« Ici la tour de Kobuléti… ») : synthèse Piper | 0,18 s de temps réel, 1,4 s de CPU cumulé sur plusieurs threads (premier appel, chargement compris) |
+| Encodage Opus de 185 trames | 0,04 s |
+| Taille moyenne d'une trame Opus | 81 octets, soit environ 16 kbit/s de voix |
+| Cadence d'émission | 40,07 ms en moyenne, 47,9 ms au pire |
+| CPU pour émettre les 7,4 s | 0,06 s |
+| Audio reçu et décodé | 7,4 s, non silencieux (RMS 5 400 sur 32 767) |
+
+Fichiers d'écoute produits (hors git) : `spikes/s1_protocol/out/t1_rx_bleu.wav` et `t3_rx_bleu_virtuel.wav`.
+Le rééchantillonnage du spike est une simple interpolation linéaire ; la passerelle utilisera un vrai rééchantillonneur.
+
+### Spikes restants (non lancés)
+
+- **S1 bis — Sur un serveur live.** Le même script, depuis docker2, sur la fréquence de test 108.00 d'un serveur VEAF : le son ne revient qu'à l'émetteur. Prouve le chemin réseau docker2 → `srs.veaf.org` et mesure Piper sur docker2. Demande le go de David.
 - **S2 — STT.** Télécharger `faster-whisper` et les modèles `small` et `medium` (quelques centaines de Mo) ; mesurer le temps et la qualité sur des transmissions VEAF réelles, sur une machine comparable à celle des serveurs.
 - **S3 — Navigateur.** Page jetable : encoder et décoder de l'Opus 16 kHz en trames de 40 ms avec WebCodecs sur Chrome, Firefox et Safari.
 
