@@ -73,7 +73,7 @@ key_env = "SRS_GATEWAY_KEY_SITE"
 ```
 
 Chaque requête est attribuée au client dont elle porte la clé : son nom apparaît dans la ligne « Émission … du client bot … » de chaque message, et au démarrage (« Clients de l'API : bot, site »).
-Un refus `401` est journalisé avec la méthode, le chemin et l'adresse de l'appelant (celle que le proxy a vue), jamais avec la clé reçue.
+Un refus `401` est journalisé avec la méthode, le chemin et l'adresse de l'appelant (seule l'adresse du pair, « via … », est toujours fiable : voir `docs/API.md`), jamais avec la clé reçue.
 Une variable absente, une clé trop courte ou deux clients avec la même clé arrêtent le démarrage.
 
 Sans bloc `[[clients]]`, la passerelle accepte une seule clé, sous le nom `default` :

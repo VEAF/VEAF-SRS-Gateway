@@ -87,8 +87,10 @@ def _caller(request: Request) -> str:
     """Adresse de l'appelant pour les journaux.
 
     Derrière nginx-proxy, la dernière adresse de `X-Forwarded-For` : celle que le proxy a vue et ajoutée
-    lui-même. Les précédentes viennent de l'appelant, qui peut les inventer. L'adresse du pair (le proxy)
-    suit entre parenthèses.
+    lui-même. Les précédentes viennent de l'appelant, qui peut les inventer. L'adresse du pair suit entre
+    parenthèses (« via … »). Sur un appel direct (`127.0.0.1:8090`, réseau Docker), l'en-tête entier vient
+    de l'appelant : seule l'adresse du pair est fiable. La passerelle ne sait pas quel pair est le proxy :
+    elle donne les deux, sans trancher.
     """
     peer = request.client.host if request.client else "?"
     forwarded = _clean(request.headers.get("x-forwarded-for", "").split(",")[-1])[:64]

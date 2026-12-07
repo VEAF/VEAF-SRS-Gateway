@@ -110,7 +110,8 @@ Une clé reçue est comparée en temps constant à toutes les clés déclarées,
 La requête est attribuée au client dont elle porte la clé :
 
 - le nom du client apparaît dans la ligne « Émission » de chaque message de `/say` et `/play` : `Émission 0eaf07769a6e du client bot par « VEAF Missions 1 » sur …` ;
-- un refus est journalisé sans la clé reçue : `Refus 401 POST /say depuis 203.0.113.7 (via 172.18.0.5), client inconnu : clé fausse` (derrière le proxy : la dernière adresse de `X-Forwarded-For`, celle que le proxy a ajoutée, puis l'adresse du proxy entre parenthèses).
+- un refus est journalisé sans la clé reçue : `Refus 401 POST /say depuis 203.0.113.7 (via 172.18.0.5), client inconnu : clé fausse` (la dernière adresse de `X-Forwarded-For`, puis l'adresse du pair entre parenthèses).
+  **Seule l'adresse du pair (« via … ») est toujours fiable.** Quand le pair est nginx-proxy (réseau `webproxy`), l'adresse en tête est celle que le proxy a vue. Sur un appel direct (`127.0.0.1:8090`, réseau Docker), l'en-tête vient entièrement de l'appelant, et l'adresse en tête peut être inventée.
 
 Sans section `[[clients]]`, une seule clé est acceptée (`SRS_GATEWAY_API_KEY`), sous le nom `default`.
 Une clé fait au moins 16 caractères ; deux clients ne peuvent pas avoir la même clé (le service ne démarre pas).
