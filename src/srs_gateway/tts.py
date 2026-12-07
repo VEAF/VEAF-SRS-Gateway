@@ -133,12 +133,14 @@ class TtsEngine:
         threads: int,
         cache: PcmCache | None,
         speech: RadioSpeech | None = None,
+        max_seconds: float | None = None,
     ):
         self.voices_dir = voices_dir
         self.default_voice = default_voice
         self.threads = threads
         self.cache = cache
         self.speech = speech
+        self.max_samples = None if max_seconds is None else round(max_seconds * SAMPLE_RATE)
         self._voices: dict = {}
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="piper")
         self.available = [
@@ -180,17 +182,29 @@ class TtsEngine:
 
         Piper entoure un morceau de son propre silence : on le retire du côté d'un silence demandé,
         pour que la pause entendue soit celle de la configuration.
+        Le son est coupé à `max_seconds` (`limits.max_audio_seconds`), comme un fichier de `/play` :
+        les silences des coordonnées allongent beaucoup un texte qui en est rempli. La synthèse s'arrête
+        dès que la borne est atteinte.
         """
         if len(segments) == 1:
-            return self._synthesize_blocking(str(segments[0]), voice)
-        parts = []
-        for i, seg in enumerate(segments):
-            if isinstance(seg, str):
-                pcm = self._synthesize_blocking(seg, voice)
-                parts.append(trim_silence(pcm, start=i > 0, end=i < len(segments) - 1))
-            else:
-                parts.append(np.zeros(round(seg * SAMPLE_RATE), dtype=np.int16))
-        return np.concatenate(parts) if parts else np.zeros(0, dtype=np.int16)
+            pcm = self._synthesize_blocking(str(segments[0]), voice)
+        else:
+            parts, total = [], 0
+            for i, seg in enumerate(segments):
+                if self.max_samples is not None and total >= self.max_samples:
+                    break
+                if isinstance(seg, str):
+                    piece = self._synthesize_blocking(seg, voice)
+                    piece = trim_silence(piece, start=i > 0, end=i < len(segments) - 1)
+                else:
+                    piece = np.zeros(round(seg * SAMPLE_RATE), dtype=np.int16)
+                parts.append(piece)
+                total += len(piece)
+            pcm = np.concatenate(parts) if parts else np.zeros(0, dtype=np.int16)
+        if self.max_samples is not None and len(pcm) > self.max_samples:
+            log.warning("Texte trop long à dire : son coupé à %g s", self.max_samples / SAMPLE_RATE)
+            pcm = pcm[: self.max_samples]
+        return pcm
 
     async def synthesize(self, text: str, voice: str) -> np.ndarray:
         """Texte → PCM int16 16 kHz mono, depuis le cache si possible.

@@ -38,6 +38,7 @@ def main(argv: list[str] | None = None) -> int:
             settings.tts_threads,
             cache,
             settings.speech,
+            settings.limits.max_audio_seconds,
         )
     except (OpusError, VoiceError, OSError) as e:
         logging.getLogger("srs_gateway").error("Démarrage impossible : %s", e)

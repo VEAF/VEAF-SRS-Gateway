@@ -113,6 +113,7 @@ Cette partie ne change pas le contrat : elle dit comment la passerelle l'appliqu
 7. Serveur SRS non connecté (`503`), puis file du canal pleine sur ce serveur (`429`).
 8. Pour `/play` : décodage du fichier (`400` s'il est illisible), puis mise en file (`202`, ou `429` si la file s'est remplie pendant le décodage).
 
+Le son d'un `/say` est coupé à `max_audio_seconds` (180 s), comme un fichier de `/play` : les silences d'une coordonnée allongent beaucoup un texte qui en contient plusieurs.
 Le texte de `/say` est synthétisé après la réponse `202` : une synthèse qui échoue est journalisée, le message est abandonné, la file continue.
 
 ### Valeurs acceptées

@@ -191,3 +191,17 @@ async def test_cache_key_depends_on_pauses(fake_engine):
     engine.speech = RadioSpeech.create(pauses={Pause.SYMBOL: 1.0})
     await engine.synthesize("N1°2", FR)
     assert len(said) == 2 * 5  # la seconde fois, pas de cache : les pauses ont changé
+
+
+async def test_long_speech_is_cut_and_synthesis_stops(fake_engine):
+    engine, said = fake_engine
+    engine.max_samples = round(3.0 * SAMPLE_RATE)
+    pcm = await engine.synthesize("N30°33.345 E032°45.444", FR)  # environ 15 s de silences seuls
+    assert len(pcm) == engine.max_samples
+    assert len(said) < 10  # les derniers symboles ne sont pas synthétisés
+
+
+async def test_single_segment_is_cut_too(fake_engine):
+    engine, _ = fake_engine
+    engine.max_samples = round(0.05 * SAMPLE_RATE)
+    assert len(await engine.synthesize("Bonjour", FR)) == engine.max_samples
