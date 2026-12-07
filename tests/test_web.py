@@ -568,3 +568,37 @@ async def test_read_ticket_first_message():
 
     with pytest.raises(WebError):
         await read_ticket(silent, 0.05)
+
+
+async def test_expired_session_closes_even_while_frames_keep_coming(fake_srs):
+    """Des trames sans fin ne prolongent pas une session expirée : attente bornée, puis 4408."""
+    fake_srs.directory = []
+    rx = ServerReceiver(fake_srs.port, fake_srs.host, "VEAF Écoute", timing=FAST)
+    rx.start()
+    await rx.conn.wait_connected(2)
+    h = WebHub(WebConfig(max_session_s=0.1, max_tx_s=0.3), {fake_srs.port: rx})
+    try:
+        session, sock = await open_session(h, fake_srs.port)
+        never = asyncio.Event()
+
+        async def receive() -> dict:
+            await never.wait()
+            return {"type": "websocket.disconnect"}
+
+        async def talk_forever():
+            while True:
+                await session.on_bytes(UP_HEADER.pack(FRAME_VOICE, 0) + b"web")
+                await asyncio.sleep(0.04)
+
+        talker = asyncio.create_task(talk_forever())
+        try:
+            async with asyncio.timeout(3):
+                await run_session(h, session, receive)
+        finally:
+            talker.cancel()
+        assert sock.closed is not None and sock.closed[0] == 4408
+        assert session.expired
+        assert session._deny_reason(0, 10, 0.0) == "expired"
+    finally:
+        await h.close()
+        await rx.close()

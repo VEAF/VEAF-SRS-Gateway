@@ -251,6 +251,7 @@ class WebSession:
         self._declare_task: asyncio.Task | None = None
         self._declared_at = -REDECLARE_MIN_S  # horloge de la dernière déclaration
         self._closed = False
+        self.expired = False  # durée maximale atteinte : fermeture imminente
 
     # ------------------------------------------------------------------ cycle de vie
 
@@ -481,6 +482,8 @@ class WebSession:
     def _deny_reason(self, radio_index: int, size: int, now: float) -> str | None:
         if not self.ticket.transmit:
             return "no_right"
+        if self.expired:
+            return "expired"
         if radio_index >= len(self.radios):
             return "not_tuned"
         if size > MAX_OPUS_BYTES:
@@ -712,8 +715,13 @@ async def run_session(
         # Le droit n'est vérifié qu'au ticket : une session a une durée maximale, puis le navigateur
         # redemande un ticket au site. On laisse finir l'émission en cours (`max_tx_s` au plus).
         await asyncio.sleep(hub.config.max_session_s)
-        while session._tx is not None:  # noqa: ASYNC110 (fin d'émission sans événement)
+        session.expired = True  # plus aucune émission ne commence
+        # Attente bornée : des trames envoyées sans arrêt ne prolongent pas la session.
+        grace = hub.config.max_tx_s + TX_GAP_S
+        waited = 0.0
+        while session._tx is not None and waited < grace:
             await asyncio.sleep(0.2)
+            waited += 0.2
         log.info("Client web %s : durée maximale de session atteinte", session.callsign)
         raise WebError(401, "session expirée : reconnexion avec un nouveau ticket", CLOSE_EXPIRED)
 

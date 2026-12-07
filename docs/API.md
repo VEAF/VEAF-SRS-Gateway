@@ -465,7 +465,7 @@ Trames binaires (petit-boutiste) :
 
 - Une émission commence à la première trame montante et finit après 300 ms sans trame ou quand l'index de radio change.
 - Contrôlée à son début : droit d'émettre, radio réglée, garde, lien SRS, nombre d'émissions par minute.
-  Un refus envoie `tx_denied` avec `reason` parmi `no_right`, `not_tuned`, `frame_too_big`, `guard`, `not_connected`, `rate` ; les trames de cette émission sont jetées.
+  Un refus envoie `tx_denied` avec `reason` parmi `no_right`, `expired`, `not_tuned`, `frame_too_big`, `guard`, `not_connected`, `rate` ; les trames de cette émission sont jetées.
 - Coupée après `max_tx_s` secondes (`too_long`).
 - La fréquence est figée au début : un `tune` pendant l'émission ne la déplace pas (sinon on pourrait glisser sur la garde après le contrôle).
 - Débit borné à 25 trames par seconde, avec une avance de 10.
@@ -487,7 +487,7 @@ Trames binaires (petit-boutiste) :
 
 Le droit radio n'est vérifié qu'à la délivrance du ticket ; le site ferme la session lui-même seulement au bannissement.
 Pour qu'un droit retiré autrement (rôle enlevé, compte désactivé) finisse par s'appliquer, une session dure au plus `max_session_s` (2 h).
-La passerelle laisse finir l'émission en cours, puis ferme avec le code 4408.
+À l'échéance, plus aucune émission ne commence (`tx_denied`, raison `expired`) ; la passerelle laisse finir l'émission en cours, `max_tx_s` + 0,3 s au plus, puis ferme avec le code 4408 dans tous les cas.
 Le composant du site redemande alors un ticket et se reconnecte tout seul, avec les mêmes radios ; un refus du site s'affiche comme à la connexion.
 
 ### Limites connues
