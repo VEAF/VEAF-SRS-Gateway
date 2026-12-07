@@ -48,7 +48,11 @@ DEFAULT_PAUSES = {Pause.SYMBOL: 0.25, Pause.GROUP: 0.375, Pause.LAT_LON: 0.75}
 _PAUSES_RE = re.compile("([\x01\x02\x03])")
 _AROUND_PAUSE_RE = re.compile(" ?([\x01\x02\x03]) ?")
 
-DIGITS = ("zéro", "unité", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf")
+# Un chiffre dit seul (numéro, coordonnée, fréquence). Le 5 est donné à Piper en phonèmes, k doublé :
+# la voix fr_FR-siwis dit le k final de « cinq » quatre fois plus faible que celui de « lac », et on
+# entend « sein ». Choisi à l'écoute par David le 2026-12-07 (`docs/API.md`, « Parler radio »).
+FIVE = "[[ sˈɛ̃kk ]]"
+DIGITS = ("zéro", "unité", "deux", "trois", "quatre", FIVE, "six", "sept", "huit", "neuf")
 
 # Sigles dits comme un mot : SEAD et JTAC (décision de David), NOTAM (manuel §1-D), OK et AWACS (usage).
 # Mots en majuscules dits comme un mot : sigles qui se prononcent, mots de procédure radio et de brevity
@@ -119,6 +123,7 @@ _WORD_AFTER_RE = re.compile(r"^[^\S\n]*([^\W\d_]+)")
 _LETTERS_BEFORE_RE = re.compile(r"([^\W\d_]+)-?$")
 _SIGLE_RE = re.compile(r"(?<![\w.])[A-Z]{2,5}(?![\w])")
 _SPACES_RE = re.compile(r"[ \t]{2,}")
+_BLOCK_PUNCT_RE = re.compile(r" ?\]\]\s*([,.;:!?])")
 
 
 def digits(number: str) -> str:
@@ -209,6 +214,14 @@ def _coordinate(m: re.Match, offset: int = 0) -> str:
     return Pause.GROUP.join(Pause.SYMBOL.join(g) for g in groups)
 
 
+def _tidy(text: str) -> str:
+    """Espaces simples, pas d'espace avant une virgule ou un point. Une ponctuation qui suit un bloc de
+    phonèmes (`FIVE`) entre dans le bloc : juste après « ]] », Piper la perd, avec sa pause, et colle le
+    mot suivant au bloc (« piste 05, QNH » → « sˈɛ̃kkkˈyˈɛnˈaʃ », mesuré le 2026-12-07)."""
+    text = re.sub(r" ([,.])", r"\1", _SPACES_RE.sub(" ", text))
+    return _BLOCK_PUNCT_RE.sub(r"\1 ]]", text).strip()
+
+
 def _time(m: re.Match) -> str:
     """« 14h30 » → « quatorze heures trente », « 9h05 » → « neuf heures cinq », « 1h » → « une heure »."""
     hours = int(m.group(1))
@@ -260,7 +273,7 @@ class RadioSpeech:
         longitude)."""
         marked = self._marked(text).replace(Pause.LAT_LON, ", ")
         marked = marked.replace(Pause.SYMBOL, " ").replace(Pause.GROUP, " ")
-        return re.sub(r" ([,.])", r"\1", _SPACES_RE.sub(" ", marked)).strip()
+        return _tidy(marked)
 
     def segments(self, text: str, voice: str) -> list[str | float]:
         """Ce que Piper dit, morceau par morceau : du texte à synthétiser, ou un silence en secondes.
@@ -289,10 +302,7 @@ class RadioSpeech:
                 out.append(part)
         if out and not isinstance(out[-1], str):
             out.pop()  # pas de silence en queue
-        return [
-            re.sub(r" ([,.])", r"\1", _SPACES_RE.sub(" ", p)).strip() if isinstance(p, str) else p
-            for p in out
-        ]
+        return [_tidy(p) if isinstance(p, str) else p for p in out]
 
     def _marked(self, text: str) -> str:
         """Le texte réécrit, avec les repères de pause (`Pause`) des coordonnées."""
@@ -316,7 +326,7 @@ class RadioSpeech:
         text = _SIGLE_RE.sub(lambda m: m.group(0) if m.group(0) in self.words else spell(m.group(0)), text)
         text = _SPACES_RE.sub(" ", text)
         text = _AROUND_PAUSE_RE.sub(r"\1", text)  # pas d'espace autour d'un repère
-        return re.sub(r" ([,.])", r"\1", text).strip()
+        return _tidy(text)
 
     @staticmethod
     def _context(text: str, start: int, end: int) -> tuple[str, str, str, str]:

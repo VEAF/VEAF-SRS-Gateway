@@ -24,6 +24,9 @@ CACHE_FORMAT = "v1"  # à changer si le contenu du cache change (rééchantillon
 
 
 SILENCE_RMS = 300  # sous ce niveau (int16, fenêtre de 10 ms), Piper ne parle pas
+# En fin de son, seuil plus bas : l'explosion d'une consonne finale (le k de « cinq », de « lac ») est
+# faible, de 50 à 250 ; le silence de Piper reste sous 30. Mesuré le 2026-12-07.
+SILENCE_END_RMS = 60
 SILENCE_MARGIN_S = 0.02  # gardé de part et d'autre de la voix : ne pas couper une attaque ou une fin
 
 
@@ -37,9 +40,10 @@ def trim_silence(pcm: np.ndarray, start: bool = True, end: bool = True) -> np.nd
     voiced = np.flatnonzero(rms >= SILENCE_RMS)
     if not len(voiced):
         return pcm[:0]
+    tail = np.flatnonzero(rms >= SILENCE_END_RMS)  # contient `voiced` : jamais vide ici
     margin = round(SILENCE_MARGIN_S * SAMPLE_RATE)
     first = max(0, voiced[0] * win - margin) if start else 0
-    last = min(len(pcm), (voiced[-1] + 1) * win + margin) if end else len(pcm)
+    last = min(len(pcm), (tail[-1] + 1) * win + margin) if end else len(pcm)
     return pcm[first:last]
 
 

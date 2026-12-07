@@ -148,6 +148,7 @@ Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), 
 | Écrit | Dit | Source |
 |---|---|---|
 | `1` dans un numéro | « unité » | manuel §1-C1 |
+| `5` dans un numéro | « cinq », donné à Piper en phonèmes, k doublé (`[[ sˈɛ̃kk ]]`) ; une ponctuation qui suit entre dans le bloc (`[[ sˈɛ̃kk, ]]`), sinon Piper la perd. Une quantité (« cinq minutes ») reste écrite en lettres | choix de David à l'écoute (2026-12-07) : la voix `fr_FR-siwis-medium` dit le k final de « cinq » quatre fois plus faible que celui de « lac », on entendait « sein » |
 | `cap 060`, `piste 31`, `QNH 1013`, `transpondeur 2000`, `squawk 7700`, `radiale 182` | un numéro, chiffre par chiffre, zéro de tête compris : « zéro six zéro », « trois unité », « unité zéro unité trois », « deux zéro zéro zéro » | manuel §1-E ; décision de David (2026-12-07) pour `QNH 1000` et `transpondeur 2000`, dits chiffre par chiffre et non « mille » |
 | `10 minutes`, `2345 pieds`, `250 nœuds`, `15 nm`, `1 minute` | une quantité, en mots : « dix minutes », « deux mille trois cent quarante-cinq pieds », « deux cent cinquante nœuds », « quinze nm », « une minute » | décision de David (2026-12-07) |
 | `niveau 100`, `niveau 180`, `FL350` | « cent », « unité huit zéro », « trois cinq zéro » : chiffre par chiffre, sauf un multiple de cent dit en mots | manuel §1-E (« niveau 100 : niveau cent », « niveau 180 : niveau unité huit zéro ») |
@@ -196,6 +197,7 @@ La passerelle synthétise chaque symbole à part, retire le silence que Piper me
 `N30°33.345 E032°45.444` : « Nord » · « trois · zéro · degrés » · « trois · trois · minutes » · « décimale · trois · quatre · cinq » ‖ « Èst » · …, soit 19,6 s à l'antenne pour « Cible en N30°33.345 E032°45.444, au sol. », au lieu de 9,3 s sans pause (mesuré le 2026-12-07).
 Ces défauts sont la moitié des premiers réglages (0,5 / 0,75 / 1,5 s), jugés trop lents à l'écoute par David le 2026-12-07.
 Un silence réglé à 0 laisse le texte d'un seul tenant à cet endroit.
+Le silence de Piper est retiré au-dessous d'un niveau de 300 (sur des fenêtres de 10 ms) au début d'un morceau, et de 60 seulement à la fin : l'explosion d'une consonne finale (le k de « cinq ») est faible, et un seuil de 300 la coupait (`SILENCE_END_RMS`, `src/srs_gateway/tts.py`).
 Les fréquences et les autres nombres n'ont pas de silence.
 
 `[speech]` dans la configuration :

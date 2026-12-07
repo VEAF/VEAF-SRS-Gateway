@@ -2,7 +2,18 @@
 
 import pytest
 
-from srs_gateway.radio_speech import Pause, RadioSpeech, cardinal, decimal, digits, flight_level, spell
+from srs_gateway import radio_speech
+from srs_gateway.radio_speech import (
+    DIGITS,
+    FIVE,
+    Pause,
+    RadioSpeech,
+    cardinal,
+    decimal,
+    digits,
+    flight_level,
+    spell,
+)
 
 FR, EN = "fr_FR-siwis-medium", "en_GB-cori-medium"
 rule = RadioSpeech.create()
@@ -10,6 +21,31 @@ rule = RadioSpeech.create()
 
 def say(text: str) -> str:
     return rule.apply(text, FR)
+
+
+@pytest.fixture(autouse=True)
+def readable_five(request, monkeypatch):
+    """Les attentes écrivent « cinq » ; Piper reçoit le 5 en phonèmes (`FIVE`), testé à part."""
+    if request.node.name != "test_five_is_given_to_piper_in_phonemes":
+        monkeypatch.setattr(radio_speech, "DIGITS", tuple("cinq" if d == FIVE else d for d in DIGITS))
+
+
+def test_five_is_given_to_piper_in_phonemes():
+    assert FIVE == "[[ sˈɛ̃kk ]]"
+    assert digits("5") == FIVE
+    assert say("piste 05") == f"piste zéro {FIVE}"
+    assert say("Contactez sur 251.500") == f"Contactez sur deux {FIVE} unité décimale {FIVE}"
+    # Ponctuation après le bloc : dedans, sinon Piper la perd et colle le mot suivant
+    assert say("piste 05, QNH 1015") == f"piste zéro [[ sˈɛ̃kk, ]] Q-N-H unité zéro unité {FIVE}"
+    assert say("piste 05.") == "piste zéro [[ sˈɛ̃kk. ]]"
+    assert say("piste 05 ; QNH") == "piste zéro [[ sˈɛ̃kk; ]] Q-N-H"
+    assert rule.segments("N30°35.5 E032°45.5, au sol", FR)[-1] == "au sol"
+    assert all(
+        FIVE in s or "[[" not in s for s in rule.segments("N30°35.5 E032°45.5", FR) if isinstance(s, str)
+    )
+    assert (
+        say("5 minutes, 25 pieds, 1,5 km") == "cinq minutes, vingt-cinq pieds, un virgule cinq km"
+    )  # cardinaux
 
 
 def test_digits_one_is_unite_and_leading_zero_is_said():

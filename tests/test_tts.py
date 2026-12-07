@@ -12,7 +12,7 @@ import pytest
 from conftest import tone
 
 from srs_gateway.protocol import SAMPLE_RATE
-from srs_gateway.radio_speech import Pause, RadioSpeech
+from srs_gateway.radio_speech import FIVE, Pause, RadioSpeech
 from srs_gateway.tts import PcmCache, TtsEngine, VoiceError, trim_silence
 
 VOICES_DIR = Path(os.environ.get("SRS_GATEWAY_VOICES_DIR", "voices"))
@@ -129,7 +129,7 @@ async def test_piper_receives_the_radio_text(fake_engine):
     await engine.synthesize("Ici VEAF sur 251.000", FR)
     await engine.synthesize("Ici VEAF sur 251.000", EN)
     assert said == [
-        (FR, "Ici V-E-A-F sur deux cinq unité décimale zéro"),
+        (FR, f"Ici V-E-A-F sur deux {FIVE} unité décimale zéro"),  # le 5 en phonèmes
         (EN, "Ici VEAF sur 251.000"),  # voix anglaise : texte inchangé
     ]
 
@@ -162,6 +162,21 @@ def test_trim_silence():
     assert len(sound) <= len(trimmed) <= len(sound) + 2 * margin + 2 * SAMPLE_RATE // 100
     assert len(trim_silence(pcm, start=False)) > len(silence) + len(sound)
     assert len(trim_silence(silence)) == 0
+
+
+def test_trim_silence_keeps_a_weak_final_consonant():
+    """L'explosion d'un k final est faible (niveau ~100) : gardée en fin, pas prise pour un début."""
+    sound, burst = tone(0.2, 440), (tone(0.03, 3000) // 80).astype(np.int16)
+    silence = np.zeros(SAMPLE_RATE // 2, dtype=np.int16)
+    gap = np.zeros(SAMPLE_RATE // 20, dtype=np.int16)
+    pcm = np.concatenate([silence, burst, gap, sound, gap, burst, silence])
+    trimmed = trim_silence(pcm)
+    tail = len(gap) + len(burst)
+    assert (
+        len(sound) + tail
+        <= len(trimmed)
+        <= len(sound) + tail + 2 * round(0.02 * SAMPLE_RATE) + 2 * SAMPLE_RATE // 100
+    )
 
 
 async def test_coordinate_pauses_are_pcm_silences(fake_engine):
