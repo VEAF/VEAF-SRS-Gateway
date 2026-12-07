@@ -399,7 +399,7 @@ Dans le navigateur, avec Web Audio :
 - La passerelle vérifie la signature et la date d'expiration ; elle n'a pas besoin de la base du site.
 - Règle de départ : écoute réservée aux membres VEAF ; émission réservée à un rôle à définir (D8).
 
-Compatibilité navigateurs : WebCodecs avec Opus est disponible dans Chrome et Edge ; Firefox et Safari sont **à vérifier** (spike S3). Repli possible : le navigateur envoie du PCM et la passerelle encode.
+Compatibilité navigateurs : encodage et décodage Opus 16 kHz en trames de 40 ms vérifiés dans Chromium 156 (spike S3, §10) ; Firefox et Safari **à vérifier** avec la même page. Repli possible : le navigateur envoie du PCM et la passerelle encode.
 
 ---
 
@@ -574,9 +574,58 @@ Parades, de la plus efficace à la plus simple :
 3. Mettre en cache les messages répétés (ATIS, messages fixes des missions).
 4. Prendre une voix Piper « low », plus légère.
 
+### Résultat de S3 (2026-12-07, navigateurs ; Chromium seul pour l'instant)
+
+Page : `spikes/s3_browser/index.html`, autonome, publiée aussi en artifact privé pour les tests sur Firefox, Safari et iPhone.
+Elle lance les tests au chargement, sur un signal généré (440 Hz + 1200 Hz), puis propose un test sur une vraie voix (micro ou fichier audio).
+Elle décode aussi 25 trames produites par libopus natif avec les réglages de SRS (16 kHz, mono, 40 ms, VoIP, débit par défaut), fabriquées par `spikes/s3_browser/make_ref_packets.py` : c'est ce que la passerelle relaiera tel quel vers le navigateur.
+Chaque paquet est vérifié par son en-tête Opus (TOC, RFC 6716 §3.1), qui donne le mode et la durée réelle, sans croire l'API sur parole.
+Le contenu décodé est vérifié par la présence des deux tons (filtre de Goertzel).
+
+| Capacité | Chromium 156 (Windows) | Chrome | Edge | Firefox | Safari macOS | Safari iPhone |
+|---|---|---|---|---|---|---|
+| API `AudioEncoder` / `AudioDecoder` | OK | à venir | à venir | à venir | à venir | à venir |
+| Encodeur 16 kHz mono 40 ms VoIP (`isConfigSupported`) | OK, toutes les options reconnues | | | | | |
+| Décodeur 16 kHz et 48 kHz | OK | | | | | |
+| Décodage des trames libopus natif (SILK WB 40 ms) | OK | | | | | |
+| Paquets de 40 ms en sortie d'encodeur | OK, SILK WB, un paquet de 40 ms | | | | | |
+| Taille des trames | 39 à 151 octets, 96 en moyenne, 19 kbit/s (natif : 112 octets) | | | | | |
+| Aller-retour encodage puis décodage | OK | | | | | |
+| Temps par trame | 0,26 ms à l'encodage, 0,07 ms au décodage | | | | | |
+| Voix réelle (fichier) | OK, 17 kbit/s | | | | | |
+
+Constats utiles pour l'étape (c) :
+
+1. Chrome rend du 48 kHz au décodage, même quand le décodeur est configuré à 16 kHz.
+   Le client doit lire `AudioData.sampleRate` et ne jamais supposer le taux qu'il a demandé.
+   C'est sans gêne : un `AudioContext` tourne en général à 48 kHz.
+2. L'encodeur rend un paquet de plus que de blocs de 40 ms donnés (51 pour 50) : `flush()` vide le tampon d'anticipation de libopus.
+   Au relâchement de l'alternat, ce dernier paquet part avec le reste.
+3. `application: 'voip'` et `frameDuration: 40000` sont honorés : le paquet sort en SILK bande large, 40 ms d'un bloc, comme celui de SRS.
+4. Le cadre des artifacts refuse le micro ; sur le site VEAF, le micro passera par la permission normale du navigateur.
+   La page prend donc aussi un fichier audio, pour tester la chaîne complète sur une vraie voix.
+
+Verdicts de Firefox, Safari macOS et Safari iPhone : à venir, recopiés par David depuis le bloc « à copier » de la page.
+
+#### Repli si Opus manque dans un navigateur
+
+Si l'encodeur manque, le navigateur envoie du PCM et la passerelle encode, avec la libopus déjà utilisée à l'étape (a).
+Coût en débit montant par utilisateur, pendant qu'il émet seulement (alternat) :
+
+| Format envoyé par le navigateur | Débit montant |
+|---|---|
+| Opus 16 kHz, 40 ms (WebCodecs) | environ 20 kbit/s (mesuré : 17 à 19 kbit/s) |
+| PCM 16 bits, 16 kHz, mono | 256 kbit/s |
+| PCM 8 bits µ-law, 16 kHz, mono | 128 kbit/s |
+
+256 kbit/s tient sur toute connexion fixe et sur la 4G ; le coût est la charge CPU d'un encodeur Opus par émetteur sur docker2, faible (un encodage libopus de 40 ms prend moins d'une milliseconde, estimation tirée du 0,26 ms mesuré dans Chromium).
+Autre repli, sans changer la passerelle : un encodeur Opus en WebAssembly dans la page (libopus compilée, quelques centaines de Ko à charger), qui garde les 20 kbit/s.
+
+Si le décodeur manque, le repli PCM coûte cher en descente : 256 kbit/s par fréquence écoutée et par auditeur, et un décodage par auditeur sur la passerelle.
+Le décodeur Opus en WebAssembly est alors le meilleur repli : la passerelle reste un simple relais.
+
 ### Spikes restants (non lancés)
 - **S2 — STT.** Télécharger `faster-whisper` et les modèles `small` et `medium` (quelques centaines de Mo) ; mesurer le temps et la qualité sur des transmissions VEAF réelles, sur une machine comparable à celle des serveurs.
-- **S3 — Navigateur.** Page jetable : encoder et décoder de l'Opus 16 kHz en trames de 40 ms avec WebCodecs sur Chrome, Firefox et Safari.
 
 ---
 

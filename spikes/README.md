@@ -16,3 +16,13 @@ Pour le relancer (PowerShell, depuis la racine du dépôt) :
 5. Lancer le spike : `spikes\.venv\Scripts\python spikes\s1_protocol\s1_protocol.py --opus-dll <chemin>\opus.dll --voice spikes\models\fr_FR-siwis-medium.onnx`.
 
 La dernière ligne affiche le verdict ; les WAV reçus sont dans `spikes/s1_protocol/out/`.
+
+## S3 — Opus dans le navigateur
+
+`s3_browser/index.html` : page autonome qui teste l'encodage et le décodage Opus 16 kHz, mono, 40 ms, par WebCodecs.
+Résultats dans `docs/ETUDE.md`, §10.
+
+WebCodecs exige un contexte sécurisé : ouvrir la page en `https` ou par `http://localhost`, pas en double-cliquant le fichier.
+Pour la servir en local (PowerShell, depuis la racine du dépôt) : `python -m http.server 8765 --bind 127.0.0.1 --directory spikes\s3_browser`, puis ouvrir `http://localhost:8765`.
+
+`s3_browser/make_ref_packets.py` refait les trames de référence encodées par libopus natif, avec les réglages de SRS : `python spikes\s3_browser\make_ref_packets.py <chemin>\opus.dll`, puis remplacer la ligne `const REF = …` de `index.html` par sa sortie.
