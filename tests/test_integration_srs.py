@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import socket
 import subprocess
@@ -101,6 +102,7 @@ class Receiver(asyncio.DatagramProtocol):
         self.packets: list[VoicePacket] = []
         self.directory: dict[str, dict] = {}
         self.names_seen: set[str] = set()
+        self.gone: set[str] = set()  # GUID annoncés partis (CLIENT_DISCONNECT)
         self.ready = asyncio.Event()
 
     async def connect(self, port: int) -> None:
@@ -119,6 +121,10 @@ class Receiver(asyncio.DatagramProtocol):
     async def _read(self):
         while line := await self.reader.readline():
             msg = decode_message(line)
+            if msg["MsgType"] == MsgType.CLIENT_DISCONNECT and msg.get("Client"):
+                self.gone.add(msg["Client"]["ClientGuid"])
+                self.directory.pop(msg["Client"]["ClientGuid"], None)
+                continue
             for c in [msg.get("Client")] + (msg.get("Clients") or []):
                 if c and c.get("ClientGuid"):
                     self.directory.setdefault(c["ClientGuid"], {}).update(c)
@@ -300,3 +306,76 @@ async def test_reception_hears_every_coalition_but_not_itself(stack):
         "Test bleu"
     }
     sub.close()
+
+
+async def test_web_client_as_virtual_client(stack):
+    """Client web (étape c) contre le vrai serveur : client virtuel vu des pilotes, radios changées, voix dans
+    les deux sens, sécurité par coalition du serveur respectée, retrait propre."""
+    from test_web import FakeSocket, up
+
+    from srs_gateway.web import DOWN_HEADER
+
+    client, gateway, blue, red, port = stack
+    rx = gateway.links[port].receiver
+    await rx.conn.wait_connected(10)
+    assert rx.coalition_security is True  # lu dans le SYNC du serveur (--coalitionSecurity true)
+    gateway.web.declare_delay_s = 0.05
+    token, _ = gateway.web.issue_ticket(user="42", nickname="Zip", srs_port=port, transmit=True, guard=False,
+                                        tx_per_minute=0, client="site")  # fmt: skip
+    sock = FakeSocket()
+    session = await gateway.web.open(token, sock)
+    pump = asyncio.create_task(session.pump())
+
+    async def tune(coalition, freqs):
+        await session.on_text(json.dumps({"type": "tune", "coalition": coalition,
+                                          "radios": [{"freq_mhz": f} for f in freqs]}))  # fmt: skip
+
+    def radio1(guid):
+        return blue.directory.get(guid, {}).get("RadioInfo", {}).get("radios", [{}, {}])[1].get("freq")
+
+    # 1. Vu des pilotes : « WEB Zip », bleu, radio 1 sur 251.
+    await tune(2, [251.0])
+    async with asyncio.timeout(5):
+        while radio1(session.guid) != 251e6:
+            await asyncio.sleep(0.05)
+    seen = blue.directory[session.guid]
+    assert seen["Name"] == "WEB Zip" and seen["Coalition"] == 2
+
+    # 2. Nouveau réglage : le serveur rediffuse les nouvelles radios (retrait puis nouvelle déclaration).
+    await tune(2, [124.0, 251.0])
+    async with asyncio.timeout(5):
+        while radio1(session.guid) != 124e6:
+            await asyncio.sleep(0.05)
+    assert session.guid in blue.gone  # le retrait est passé par les pilotes
+    async with asyncio.timeout(5):
+        while session.guid not in rx.directory:
+            await asyncio.sleep(0.05)
+
+    # 3. Montée : 10 trames Opus sur la radio 1 (124) ; le bleu les entend, le rouge non (coalition).
+    start_blue, start_red = len(blue.packets), len(red.packets)
+    for _ in range(10):
+        await session.on_bytes(up(0, b"\xfc\xff\xfe"))
+        await asyncio.sleep(0.04)
+    await asyncio.sleep(0.5)
+    mine = [p for p in blue.packets[start_blue:] if p.origin_guid == session.guid]
+    assert [p.packet_number for p in mine] == list(range(1, 11))
+    assert {p.frequencies for p in mine} == {(124e6,)}
+    assert not [p for p in red.packets[start_red:] if p.origin_guid == session.guid]
+    # La réception la voit comme une transmission d'un client nommé.
+    assert ("WEB Zip", 124.0) in {(t.sender_name, round(t.frequency_hz / 1e6, 3)) for t in rx.history}
+
+    # 4. Descente : le bleu parle sur 124 (entendu), le rouge sur 251 (pas sa coalition : rien).
+    await asyncio.sleep(0.4)
+    session.check_tx_end()  # fin de l'émission web (la boucle de run_session le fait toutes les 100 ms)
+    await asyncio.gather(talk(blue, 124.0, 8), talk(red, 251.0, 6))
+    await asyncio.sleep(0.5)
+    frames = [DOWN_HEADER.unpack_from(f) for f in sock.frames]
+    assert [(mask, number) for _, mask, _, number in frames] == [(1, i) for i in range(8)]
+    assert {s["name"] for s in sock.of("speaker")} == {"Test bleu"}
+
+    # 5. Fermeture : les pilotes voient partir « WEB Zip ».
+    pump.cancel()
+    await gateway.web.release(session)
+    async with asyncio.timeout(5):
+        while session.guid in blue.directory:
+            await asyncio.sleep(0.05)
