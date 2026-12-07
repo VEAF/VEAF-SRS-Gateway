@@ -55,8 +55,8 @@ class Pause(StrEnum):
 DEFAULT_PAUSES = {Pause.SYMBOL: 0.25, Pause.GROUP: 0.375, Pause.LAT_LON: 0.75}
 _PAUSES_RE = re.compile("([\x01\x02\x03])")
 # Retiré du texte de l'appelant : nos repères de pause, et les bornes d'un bloc de phonèmes de Piper
-# (« [[ … ]] » : un bloc mal formé ou un phonème inconnu peut faire échouer la synthèse). Seul `FIVE`
-# produit un bloc.
+# (« [[ … ]] » : un bloc mal formé ou un phonème inconnu peut faire échouer la synthèse). Seuls `FIVE`
+# et deux mots de `NATO` (Mike, Papa) produisent un bloc.
 _CALLER_RE = re.compile("[\x01\x02\x03]|\\[\\[|\\]\\]")
 
 
@@ -148,14 +148,19 @@ _MGRS_RE = re.compile(
 )
 # Alphabet OTAN, écrit pour que fr_FR-siwis le dise bien (phonèmes vérifiés le 2026-12-07) : lus à la
 # française, Romeo, India, Juliett, November, Foxtrot et Uniform sortaient « romeuo », « inn » nasal,
-# « julliette », « novembé », « foxtro », « unifor ».
+# « julliette », « novembé », « foxtro », « unifor ». Écoute de David (WAV 95) : Mike sortait « mique »,
+# Papa « para », Zulu « zülü ». Mike et Papa en phonèmes : leurs phonèmes étaient justes, c'est la voix
+# qui les rendait mal ; mesuré sur 5 synthèses, l'attaque de `[[ mˈajk ]]` a l'énergie d'un « a » (70 %
+# entre 500 et 1 000 Hz, contre 1 % pour « Mike »), et `[[ pˈapa ]]` le creux d'un p entre ses deux
+# voyelles (48 dB, contre 13 dB pour « Papa »).
 NATO = dict(
     zip(
         "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
         (
             *("Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrott", "Golf", "Hotel", "Inndia"),
-            *("Djouliette", "Kilo", "Lima", "Mike", "Novèmbeur", "Oscar", "Papa", "Québec", "Roméo"),
-            *("Sierra", "Tango", "Iouniform", "Victor", "Whiskey", "X-ray", "Yankee", "Zulu"),
+            *("Djouliette", "Kilo", "Lima", "[[ mˈajk ]]", "Novèmbeur", "Oscar"),
+            *("[[ pˈapa ]]", "Québec", "Roméo"),
+            *("Sierra", "Tango", "Iouniform", "Victor", "Whiskey", "X-ray", "Yankee", "Zoulou"),
         ),
         strict=True,
     )

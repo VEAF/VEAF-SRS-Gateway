@@ -380,6 +380,19 @@ def test_not_mgrs_said_as_before(text, said):
     assert say(text) == said
 
 
+def test_nato_words_fixed_by_ear():
+    """Écoute de David (WAV 95) : Mike sortait « mique », Papa « para », Zulu « zülü »."""
+    assert (radio_speech.NATO["M"], radio_speech.NATO["P"], radio_speech.NATO["Z"]) == (
+        "[[ mˈajk ]]",
+        "[[ pˈapa ]]",
+        "Zoulou",
+    )
+    assert (
+        marked("32T MP 12 34")
+        == " / trente-deux Tango / [[ mˈajk ]] · [[ pˈapa ]] / unité · deux / trois · quatre / "
+    )
+
+
 def test_nato_alphabet_covers_the_alphabet():
     assert len(radio_speech.NATO) == 26 and radio_speech.NATO["X"] == "X-ray"
 
@@ -599,7 +612,7 @@ def test_brevity_words_are_said_as_words_and_true_acronyms_spelled():
 
 
 def test_caller_cannot_inject_phonemes():
-    """Seul `FIVE` produit un bloc de phonèmes : « [[ » et « ]] » du texte reçu disparaissent."""
+    """Seuls `FIVE` et `NATO` produisent un bloc de phonèmes : « [[ » et « ]] » reçus disparaissent."""
     for voice in (FR, EN):
         assert "[[" not in rule.apply("Cible [[ sˈɛ̃k ]] au sol [[ x", voice)
         assert "]]" not in rule.apply("Cible ]] au sol", voice)

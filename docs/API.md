@@ -194,7 +194,7 @@ Ce que le manuel ne tranche pas, décidé ici :
 - **Au-delà de 999 999 999**, un nombre se dit chiffre par chiffre, même devant une unité.
 - **Les décimales d'une coordonnée se disent toutes**, zéros de fin compris : elles portent la précision. Celles d'une fréquence ou d'un Mach suivent le manuel §1-F (zéros de fin omis).
 - **Le point et la virgule sont tous deux des séparateurs décimaux** : `118.1` et `118,1` se disent pareil. Ne pas écrire de séparateur de milliers (`3,500` se dirait « trois décimale cinq »).
-- **Alphabet OTAN** (MGRS) : écrit pour que la voix le dise bien. Lus tels quels, six mots sortent mal ; ils sont écrits `Foxtrott`, `Inndia`, `Djouliette`, `Novèmbeur`, `Roméo`, `Iouniform` (phonèmes vérifiés, écoute de David à faire).
+- **Alphabet OTAN** (MGRS) : écrit pour que la voix le dise bien. Lus tels quels, six mots sortent mal ; ils sont écrits `Foxtrott`, `Inndia`, `Djouliette`, `Novèmbeur`, `Roméo`, `Iouniform`, et `Québec` avec son é. À l'écoute de David (2026-12-07), trois autres sortaient faux : Mike « mique », Papa « para », Zulu « zülü ». Ils sont donnés en phonèmes, `[[ mˈajk ]]` et `[[ pˈapa ]]`, et écrits `Zoulou`.
 - **« Est » s'écrit « Èst » pour Piper** : écrit « Est », la voix le prononce comme le verbe (« è »).
 
 Graphie d'un sigle épelé, choisie à l'oreille par David le 2026-12-07 avec `fr_FR-siwis-medium` : **lettres reliées par des tirets** (`U-H-F`). Les autres graphies essayées, dans des phrases, ont été rejetées : points, noms de lettres (« vé-e-a-èf »), lettres synthétisées une par une puis recollées.
