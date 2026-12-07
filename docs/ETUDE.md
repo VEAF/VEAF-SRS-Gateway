@@ -464,13 +464,13 @@ Charge : 6 à 10 jours.
 Gain immédiat : plus de fenêtre CMD, plus de process lancé par message, plus de texte qui passe par le shell.
 
 Ordre retenu après la décision du 2026-12-07 : a, puis c, puis b plus tard (STT reportée).
-L'écoute brute en mode Gateway, sans transcription, est légère : elle arrive avec c.
+L'écoute brute en mode Gateway, sans transcription, est légère : elle est livrée le 2026-12-07, juste avant c (§12).
 
 ### Étape b — Écouter et transcrire (reportée)
 
 Contenu :
 
-1. Mode Gateway sur les 5 connexions ; tri par fréquence ; assemblage des transmissions.
+1. ~~Mode Gateway sur les 5 connexions ; tri par fréquence ; assemblage des transmissions.~~ Fait le 2026-12-07, avant la STT, pour l'étape (c) : §12.
 2. Worker STT `faster-whisper`, file d'attente, langue et vocabulaire par serveur.
 3. Stockage du journal (base de la passerelle ou base du site) ; API de lecture.
 4. Panneau du journal sur la page SITAC (Vue).
@@ -488,7 +488,7 @@ Contenu :
 4. Tests de latence et de charge (combien d'auditeurs simultanés).
 
 Charge : 12 à 20 jours.
-Réutilise : la réception Gateway de l'étape b et l'émission de l'étape a.
+Réutilise : la réception Gateway (§12, livrée le 2026-12-07) et l'émission de l'étape a.
 
 ### Risques
 
@@ -497,7 +497,7 @@ Réutilise : la réception Gateway de l'étape b et l'émission de l'étape a.
 | Mise à jour automatique de SRS qui change le protocole | Passerelle coupée | Tests du format sur des messages réels ; alerte si la version SRS change ; envisager de figer la version |
 | STT trop lourde sur la machine DCS | Les serveurs DCS ralentissent | Mesurer avant (S2) ; cœurs réservés ; machine séparée ou GPU |
 | Qualité de transcription médiocre en FR radio | Journal peu utile | Mesure S2 sur de vrais échanges ; invite de vocabulaire ; modèle `medium` si le matériel suit |
-| Mode Gateway peu utilisé en dehors du pont DIS de SRS | Comportement mal testé | Repli sur un client normal à 10 radios pour l'écoute |
+| Mode Gateway peu utilisé en dehors du pont DIS de SRS | Comportement mal testé | Repli sur un client normal à 10 radios pour l'écoute. 2026-12-07 : réception Gateway vérifiée contre un serveur 2.4.1.0 local (§12) ; reste à voir en vrai sur les serveurs VEAF |
 | Données personnelles | Plainte, gêne des joueurs | Règles de conservation et d'information avant (b) |
 | WebCodecs Opus absent d'un navigateur | Client web inutilisable sur ce navigateur | Levé par S3 pour les trois moteurs à jour ; repli PCM pour un navigateur ancien |
 
@@ -663,6 +663,48 @@ Date : 2026-12-07. Code dans `src/srs_gateway/`, API dans `docs/API.md`.
 
 Résultat du test d'intégration contre un serveur SRS 2.4.1.0 local (sécurité par coalition activée, Piper `en_GB-cori-medium`, canaux `missions` ×3 et `atc` ×1, 4 connexions) : un récepteur bleu entend toutes les trames émises, un rouge aucune, la numérotation est continue, l'annuaire montre « VEAF Missions n » et jamais le `name` du message ; 251.0 et 124.0 parlent en même temps, et un message du canal `atc` sur 251.0 attend la fin de celui de `missions` sans se mêler.
 
+## 12. Réception en mode Gateway (étape b, point 1)
+
+Date : 2026-12-07. Code dans `src/srs_gateway/receiver.py`, API dans `docs/API.md`, « Ajout du 2026-12-07 (quater) : réception ».
+Faite avant la STT, parce que le client web (étape c) en a besoin.
+
+1. **Une connexion d'écoute par serveur**, marquée `Gateway`, distincte des connexions qui émettent.
+   Le serveur garde le client tel qu'il l'a reçu au premier message (`ServerSync.HandleConnectedClient`) : le drapeau part dans le `SYNC`.
+   Elle se reconnecte comme les autres ; `receive = false` la coupe sur un serveur.
+2. **Ce que voient les pilotes** : une ligne « VEAF Écoute », spectateur, dans la liste des clients, et un client de plus au compteur.
+   Le client SRS ne lit pas le drapeau `Gateway` (aucune occurrence dans `DCS-SR-Client`) : il l'affiche comme un client ordinaire.
+   Toutes ses radios sont coupées : le compteur « clients sur la fréquence » ne la compte pas.
+   Le protocole ne permet pas de la cacher : tout client connecté est dans la liste.
+3. **Assemblage** : une transmission par GUID d'origine et par fréquence, fermée après 300 ms de silence (réglable).
+   Les paquets des connexions de la passerelle sont ignorés ; l'intercom aussi.
+   Le nom et la coalition viennent de l'annuaire du serveur, que la connexion d'écoute suit (`SYNC`, `UPDATE`, `RADIO_UPDATE`, `CLIENT_DISCONNECT`).
+4. **Aucun audio gardé** (§8.3) : les transmissions en cours et les 50 dernières par serveur, en mémoire, métadonnées seulement.
+   Le nom des émetteurs y figure : `GET /activity` les montre, avec leur coalition, à tout client qui a une clé.
+5. **Abonnements** pour l'étape (c) : par serveur et par ensemble de fréquences, Opus brut, file bornée qui jette les plus vieux paquets.
+6. **« Fréquence occupée »** : connue (`busy`), pas encore une règle d'émission ; l'option « attendre que la fréquence se libère » est décrite dans `docs/API.md`.
+
+Vérifié contre un serveur `SRS-Server-Commandline.exe` 2.4.1.0 local, sécurité par coalition activée (`tests/test_integration_srs.py`) :
+
+- un pilote bleu voit la connexion d'écoute en coalition 0, avec `Gateway: true` ;
+- elle entend un pilote bleu sur 251.0 (10 paquets sur 10) et un pilote rouge sur 124.0 (8 sur 8), avec leurs noms et coalitions ;
+- elle ignore toutes les trames d'un message `/say` de la passerelle (compteur `own` égal aux trames émises).
+
+Mesure de charge (`spikes/s4_reception_load/load_rx.py`), 2026-12-07, sur le PC de David (Ryzen 7 7800X3D), pas sur docker2.
+Un processus fait le faux serveur et les émetteurs ; la réception tourne seule dans un autre, mesurée sur 30 s après 5 s de chauffe.
+Chaque émetteur envoie 25 paquets/s de 81 octets d'Opus (taille mesurée en S1), 10 s de parole puis 0,5 s de silence.
+
+| Émetteurs simultanés | Abonnés (2 fréquences chacun) | Paquets reçus | CPU de la réception | Mémoire du processus |
+|---|---|---|---|---|
+| 0 | 0 | 0/s | 0,05 à 0,1 % d'un cœur | 27,1 Mo |
+| 10 | 0 | 237/s | 0,5 à 0,7 % d'un cœur | 27,4 Mo |
+| 10 | 20 (28 500 paquets livrés) | 238/s | 0,5 à 1,1 % d'un cœur | 27,1 Mo |
+| 30 | 20 | 713/s | 2,0 à 3,1 % d'un cœur | 27,7 Mo |
+
+Deux passages par ligne ; la fourchette donne les deux valeurs.
+La mémoire est celle de tout le processus Python (interpréteur et modules compris) : le trafic ne la fait pas grossir.
+Sur le i9-9900K de docker2, plus lent cœur pour cœur, la charge devrait rester de l'ordre de 1 à 2 % d'un cœur pour 10 émetteurs (estimation, non mesurée).
+Le faux serveur ne fait pas le travail du vrai : le coût réseau du serveur SRS n'est pas compté ici.
+
 ---
 
 ## Inconnues restantes
@@ -671,7 +713,7 @@ Résultat du test d'intégration contre un serveur SRS 2.4.1.0 local (sécurité
 2. Le temps et la qualité réels de la STT en français radio (S2).
 3. ~~La prise en charge d'Opus par WebCodecs dans Firefox et Safari (S3).~~ Levée le 2026-12-07 : OK dans Chromium, Firefox et WebKit iOS (§10) ; Safari macOS non testé, même moteur qu'iOS.
 4. La première release SRS qui contient les clients virtuels du mode Gateway (déduite des dates : 2.3.4.0).
-5. Le comportement des clients SRS des pilotes face à un client `Gateway` (affichage, éventuels effets de bord), non testé.
+5. ~~Le comportement des clients SRS des pilotes face à un client `Gateway` (affichage, éventuels effets de bord), non testé.~~ Levée en partie le 2026-12-07 (§12) : le client SRS 2.4.1.0 ne lit pas le drapeau et l'affiche comme un spectateur ordinaire ; reste à voir en vrai sur les serveurs VEAF.
 6. Le temps CPU réel de Piper par message sur docker2 (estimation : une fraction de seconde par phrase ; à mesurer).
 
 ---

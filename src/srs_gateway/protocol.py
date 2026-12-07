@@ -54,6 +54,18 @@ class Modulation(IntEnum):
     FM = 1
     INTERCOM = 2
     DISABLED = 3
+    HAVEQUICK = 4
+    SATCOM = 5
+    MIDS = 6
+    SINCGARS = 7
+
+
+FREQ_TOLERANCE_HZ = 500.0
+"""Deux fréquences à moins de 500 Hz sont la même pour SRS (`RadioBase.FreqCloseEnough`)."""
+
+
+def freq_close_enough(a_hz: float, b_hz: float) -> bool:
+    return abs(a_hz - b_hz) < FREQ_TOLERANCE_HZ
 
 
 class ProtocolError(ValueError):
@@ -107,6 +119,7 @@ def client_state(
     freq_hz: float | None = None,
     modulation: Modulation = Modulation.AM,
     position: Position | None = None,
+    gateway: bool = False,
 ) -> dict:
     """État `SRClientBase` d'un client externe, comme l'exe ExternalAudio le construit.
 
@@ -114,12 +127,17 @@ def client_state(
     fréquence) ; sans fréquence, toutes les radios sont coupées : la passerelle n'écoute rien.
     Une position nulle (0, 0) est considérée invalide par les clients : le message est entendu sans
     limite de portée.
+
+    `gateway` : drapeau `Gateway` de SRS (2.3.2.0 et plus) ; le serveur envoie alors à ce client toutes
+    les transmissions, toutes fréquences et coalitions (`UDPVoiceRouter.GenerateOutgoingPacket`). Le
+    serveur garde le client tel qu'il l'a reçu au premier message (`ServerSync.HandleConnectedClient`) :
+    le drapeau doit donc être dans le SYNC, une mise à jour ultérieure ne le change pas.
     """
     radios = [_radio(None) for _ in range(MAX_RADIOS)]
     if freq_hz is not None:
         radios[1] = _radio(freq_hz, modulation)
     pos = position or Position()
-    return {
+    state = {
         "ClientGuid": guid,
         "Name": name,
         "Coalition": coalition,
@@ -133,6 +151,9 @@ def client_state(
             "ambient": {"vol": 1.0, "abType": ""},
         },
     }
+    if gateway:
+        state["Gateway"] = True
+    return state
 
 
 def encode_message(msg_type: MsgType, client: dict | None = None) -> bytes:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hmac
 import json
 import logging
@@ -295,10 +296,38 @@ def create_app(gateway: Gateway) -> FastAPI:
                     "srs_version": link.server_version,
                     "connections_up": sum(c.connected for c in link.connections),
                     "connections_total": len(link.connections),
+                    "receiving": link.receiver.connected if link.receiver else None,
                 }
                 for link in gateway.links.values()
             ]
         }
+
+    @app.get("/activity", dependencies=[Depends(check_key)])
+    async def activity(srs_port: int | None = None):
+        """Ce que la réception entend : transmissions en cours et historique court, par serveur."""
+        if srs_port is not None and srs_port not in gateway.links:
+            raise HTTPException(status_code=404, detail=f"srs_port inconnu : {srs_port}")
+        servers = []
+        for port, link in gateway.links.items():
+            if srs_port is not None and port != srs_port:
+                continue
+            rx = link.receiver
+            if rx is None:
+                servers.append({"srs_port": port, "reception": False})
+                continue
+            servers.append(
+                {
+                    "srs_port": port,
+                    "reception": True,
+                    "connected": rx.connected,
+                    "clients_known": len(rx.directory),
+                    "busy_frequencies_mhz": [round(f / 1e6, 6) for f in rx.busy_frequencies()],
+                    "active": [t.as_dict() for t in rx.active()],
+                    "history": [t.as_dict() for t in reversed(rx.history)],
+                    "stats": dataclasses.asdict(rx.stats),
+                }
+            )
+        return {"servers": servers}
 
     return app
 

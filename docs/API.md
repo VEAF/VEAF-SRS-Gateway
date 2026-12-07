@@ -66,8 +66,10 @@ Réponses :
 | 429 | File du canal pleine sur ce serveur SRS, `{"detail": …}` (ajout du 2026-12-07) |
 | 503 | Serveur SRS visé non connecté |
 
-`GET /health` (avec clé) : `{"servers": [{"srs_port": 5002, "connected": true, "srs_version": "2.4.1.0", "connections_up": 3, "connections_total": 3}]}`.
+`GET /health` (avec clé) : `{"servers": [{"srs_port": 5002, "connected": true, "srs_version": "2.4.1.0", "connections_up": 3, "connections_total": 3, "receiving": true}]}`.
 `connected` est vrai quand chaque canal a au moins une connexion en état d'émettre sur ce serveur ; les deux compteurs (ajout de l'implémentation) disent combien de connexions sont prêtes sur combien.
+`receiving` (ajout de la réception) : la connexion d'écoute de ce serveur est prête ; `null` quand la réception est coupée sur ce serveur (`receive = false`).
+La connexion d'écoute ne compte pas dans `connections_up` ni dans `connected`, qui ne parlent que de l'émission.
 
 Le plugin n'attend pas la fin de l'émission : 202 suffit. En cas d'erreur, il journalise et n'insiste pas (pas de nouvel essai en boucle).
 
@@ -278,3 +280,90 @@ Un message en coalition 0 est relayé à tous parce que `SPECTATORS_AUDIO_DISABL
 Le serveur perd parfois sa réponse au `SYNC` quand plusieurs clients se présentent au même instant (`ServerSettingsStore.ToDictionary()` lève « Collection was modified » dans `HandleRadioClientsSync`).
 La passerelle renvoie alors son `SYNC` après 2 s, sans couper la connexion.
 Le `PING` TCP part sans `Client`, comme celui du client SRS officiel : le serveur journalise à chaque fois une `NullReferenceException` dans `HandleConnectedClient`, sans conséquence.
+
+## Ajout du 2026-12-07 (quater) : réception
+
+La passerelle écoute chaque serveur SRS, sans transcription.
+C'est la brique de l'étape (c) (client web) ; la STT reste reportée.
+
+### Connexion d'écoute
+
+- Une connexion de plus par serveur, distincte de celles qui émettent, avec le drapeau SRS `Gateway`.
+  Le serveur lui envoie toutes les transmissions, toutes fréquences et coalitions (`UDPVoiceRouter.GenerateOutgoingPacket` : `if (global || client.Value.Gateway)`).
+- Le serveur garde le drapeau tel qu'il l'a reçu dans le premier message, le `SYNC` (`ServerSync.HandleConnectedClient`) : la connexion l'envoie donc dès le `SYNC`.
+- Elle se reconnecte toute seule, comme les connexions qui émettent.
+  Un serveur éteint (5402, souvent) donne seulement des essais espacés jusqu'à 60 s dans les journaux.
+- Elle n'émet jamais de voix.
+- Elle tient l'annuaire du serveur (réponse `SYNC`, `UPDATE`, `RADIO_UPDATE`, `CLIENT_DISCONNECT`) pour mettre un nom et une coalition sur chaque transmission.
+- Réglages : `[reception]` (nom, délai de fermeture, historique, file des abonnés) et `receive` par serveur (défaut `true`).
+
+### Ce que voient les pilotes
+
+Vérifié dans le code SRS 2.4.1.0 et contre un serveur SRS 2.4.1.0 local (test d'intégration).
+
+- La liste des clients (fenêtre « Client List » du client SRS) montre une ligne de plus : « VEAF Écoute », spectateur.
+  Le client SRS des pilotes ne lit pas le drapeau `Gateway` : il l'affiche comme un client ordinaire.
+- Le nombre de clients connectés compte un client de plus par serveur.
+- Le compteur « clients sur la fréquence » (`SHOW_TUNED_COUNT`) ne la compte pas : toutes ses radios sont coupées.
+- Les pilotes n'entendent rien d'elle : elle n'émet pas.
+- Le protocole ne permet pas de la cacher de la liste : tout client connecté y figure.
+
+### Assemblage
+
+- Une transmission est une suite de paquets du même émetteur (GUID d'origine) sur la même fréquence (au hertz près ; deux fréquences à moins de 500 Hz sont la même pour SRS).
+- Un paquet à plusieurs fréquences ouvre une transmission par fréquence.
+- Elle se ferme après `close_after_ms` sans paquet (300 ms par défaut).
+- Les paquets de la passerelle sont ignorés : GUID d'origine ou d'envoi parmi ceux de ses connexions.
+- L'intercom (conversation interne d'un équipage) et les radios coupées sont ignorés.
+- Aucun audio n'est gardé.
+  La passerelle garde seulement les transmissions en cours et les `history` dernières (50 par défaut) par serveur, en mémoire : début, fin, durée, fréquence, modulation, chiffrement, nom de l'émetteur, coalition, nombre de paquets.
+  Un redémarrage efface tout.
+
+### `GET /activity`
+
+Avec clé. Paramètre facultatif `srs_port` (serveur inconnu : 404).
+
+```json
+{"servers": [{
+  "srs_port": 5002, "reception": true, "connected": true, "clients_known": 14,
+  "busy_frequencies_mhz": [251.0],
+  "active": [{"id": 12, "frequency_mhz": 251.0, "modulation": "AM", "encrypted": false, "sender": "Zip",
+              "coalition": 2, "started_at": "2026-12-07T20:31:04.120Z", "ended_at": null,
+              "duration_s": 3.4, "packets": 86}],
+  "history": [ ... ],
+  "stats": {"packets": 5120, "own": 740, "invalid": 0, "skipped": 0, "transmissions": 31}
+}]}
+```
+
+- `active` : transmissions en cours, de la plus ancienne à la plus récente ; `ended_at` vaut `null`.
+- `history` : transmissions fermées, de la plus récente à la plus ancienne.
+- `sender` vaut `null` si le GUID n'est pas (encore) dans l'annuaire.
+- `busy_frequencies_mhz` : fréquences où quelqu'un d'autre que la passerelle parle en ce moment.
+- `stats` : compteurs depuis le démarrage ; `own` compte les paquets de la passerelle revenus et ignorés.
+- Un serveur sans réception : `{"srs_port": 5402, "reception": false}`.
+
+Le point d'accès sert à vérifier la réception sans STT.
+Il montre les noms et les coalitions des deux camps à tout client qui a une clé (le bot, le site) : à garder en tête avant d'ouvrir une clé à un nouveau client.
+
+### Interface interne (pour l'étape c)
+
+`ServerReceiver` (`src/srs_gateway/receiver.py`), un par serveur, dans `gateway.links[srs_port].receiver` :
+
+- `subscribe(frequencies_hz, maxsize=None, include_own=False)` rend un abonnement.
+  On l'ouvre par `async with` (il se ferme alors même si le consommateur est annulé), et on le lit par `async for heard in sub` ou `await sub.get()` (`SubscriptionClosed` une fois fermé).
+  Chaque `Heard` porte l'Opus brut du paquet, les fréquences de l'abonnement qu'il touche, leurs modulations et chiffrements, le GUID d'origine, le nom et la coalition de l'émetteur, le numéro de paquet.
+- La file d'un abonné est bornée (`subscriber_queue`, 50 paquets, 2 s de voix) : si l'abonné traîne, les plus vieux paquets partent (`sub.dropped` les compte).
+- Deux relais qui retransmettent le même émetteur sur la même fréquence livrent deux fois le même paquet : un consommateur qui joue le son dédoublonne sur (GUID d'origine, numéro de paquet).
+- `sub.set_frequencies(...)` change les fréquences écoutées ; `sub.close()` termine l'abonnement.
+- `include_own=True` : l'abonné reçoit aussi les paquets de la passerelle (un utilisateur web entendrait ainsi les messages TTS sur sa fréquence).
+  `own_guids` est un ensemble modifiable : l'étape (c) y ajoutera les GUID de ses clients virtuels.
+- `busy(freq_hz)` dit si quelqu'un d'autre que la passerelle parle sur cette fréquence ; `busy_frequencies()` les liste.
+- Le chiffrement n'est pas filtré : l'abonné reçoit le numéro de clé et décide (le client SRS ne joue un paquet chiffré que si sa radio a la même clé).
+
+### Option à décider plus tard : attendre que la fréquence se libère
+
+La passerelle sait maintenant si quelqu'un parle sur une fréquence.
+Elle n'en fait **pas** une règle d'émission : un message part comme avant, même si un pilote parle.
+Option pour plus tard : avant d'émettre, attendre que `busy` soit faux sur toutes les fréquences du message, avec un délai maximal (par exemple 10 s) au-delà duquel le message part quand même.
+Ce que ça change : un message de mission ne couvre plus un pilote en train de parler.
+Ce que ça coûte : un message peut partir en retard ; une fréquence très bavarde le retarde jusqu'au délai maximal.

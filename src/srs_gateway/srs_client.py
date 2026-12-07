@@ -1,7 +1,8 @@
 """Connexion persistante à un serveur SRS : synchro TCP, voix UDP, reconnexion automatique.
 
-Une instance par serveur SRS. Elle se présente comme un client externe (comme l'exe ExternalAudio),
-sans drapeau `Gateway` : elle n'écoute rien à l'étape (a).
+Elle se présente comme un client externe (comme l'exe ExternalAudio). Les connexions qui émettent n'ont
+pas le drapeau `Gateway` et n'écoutent rien. La connexion de réception (`receiver.py`) l'a : elle reçoit
+tout, et transmet les paquets voix et les messages de l'annuaire à ses fonctions de rappel.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import contextlib
 import logging
 import random
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from .protocol import (
@@ -67,11 +69,24 @@ class _UdpProtocol(asyncio.DatagramProtocol):
 class SrsConnection:
     """Client SRS persistant. `start()` lance la boucle de connexion ; `connected` dit s'il peut émettre."""
 
-    def __init__(self, host: str, port: int, name: str, timing: Timing | None = None):
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        name: str,
+        timing: Timing | None = None,
+        *,
+        gateway: bool = False,
+        on_voice: Callable[[bytes], None] | None = None,
+        on_message: Callable[[dict], None] | None = None,
+    ):
         self.host = host
         self.port = port
         self.name = name
         self.timing = timing or Timing()
+        self.gateway = gateway
+        self._on_voice = on_voice  # paquet voix reçu, brut
+        self._on_message = on_message  # message TCP reçu (réponse SYNC comprise), déjà décodé
         self.guid = short_guid()
         self.label = f"{host}:{port}"
         self.server_version: str | None = None
@@ -93,7 +108,7 @@ class SrsConnection:
         return self._tcp_ok and self._udp_ready.is_set()
 
     def _idle_state(self) -> dict:
-        return client_state(self.guid, self.name, 0)
+        return client_state(self.guid, self.name, 0, gateway=self.gateway)
 
     # ------------------------------------------------------------------ cycle de vie
 
@@ -182,6 +197,7 @@ class SrsConnection:
             if msg["MsgType"] == MsgType.SYNC:
                 self.server_version = msg.get("Version")
                 log.debug("[%s] réponse SYNC reçue", self.label)
+                self._dispatch_message(msg)
                 break
         self._tcp_ok = True
         loop = asyncio.get_running_loop()
@@ -223,7 +239,16 @@ class SrsConnection:
                 continue
             if msg["MsgType"] == MsgType.VERSION_MISMATCH:
                 raise NotConnected(f"version refusée par le serveur ({msg.get('Version')})")
-            # La passerelle n'a pas besoin de l'annuaire à l'étape (a) : les autres messages sont ignorés.
+            self._dispatch_message(msg)
+
+    def _dispatch_message(self, msg: dict) -> None:
+        """Les connexions qui émettent n'ont pas de rappel : l'annuaire ne les concerne pas."""
+        if self._on_message is None:
+            return
+        try:
+            self._on_message(msg)
+        except Exception:  # un rappel fautif ne coupe pas la connexion
+            log.exception("[%s] message TCP non traité", self.label)
 
     async def _tcp_keepalive(self) -> None:
         last_full = time.monotonic()
@@ -243,7 +268,9 @@ class SrsConnection:
         position: Position | None = None,
     ) -> None:
         """Annonce coalition, position et radio d'émission. Le nom reste celui de la connexion (son canal)."""
-        self._state = client_state(self.guid, self.name, coalition, freq_hz, modulation, position)
+        self._state = client_state(
+            self.guid, self.name, coalition, freq_hz, modulation, position, gateway=self.gateway
+        )
         await self._send(MsgType.RADIO_UPDATE, self._state)
 
     async def reset_state(self) -> None:
@@ -259,7 +286,14 @@ class SrsConnection:
             if not self._udp_ready.is_set():
                 log.debug("[%s] mise en route UDP faite", self.label)
                 self._udp_ready.set()
-        # Les paquets voix reçus (fréquence de test, lobby) sont ignorés à l'étape (a).
+            return
+        # Les connexions qui émettent n'ont pas de rappel : ce qu'elles reçoivent (fréquence de test,
+        # fréquences « lobby ») est ignoré.
+        if self._on_voice is not None and len(data) > GUID_LEN:
+            try:
+                self._on_voice(data)
+            except Exception:
+                log.exception("[%s] paquet voix non traité", self.label)
 
     def _udp_ping(self) -> None:
         if self._transport is not None:
