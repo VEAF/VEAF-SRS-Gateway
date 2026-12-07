@@ -399,7 +399,7 @@ Dans le navigateur, avec Web Audio :
 - La passerelle vérifie la signature et la date d'expiration ; elle n'a pas besoin de la base du site.
 - Règle de départ : écoute réservée aux membres VEAF ; émission réservée à un rôle à définir (D8).
 
-Compatibilité navigateurs : encodage et décodage Opus 16 kHz en trames de 40 ms vérifiés dans Chromium 156 (spike S3, §10) ; Firefox et Safari **à vérifier** avec la même page. Repli possible : le navigateur envoie du PCM et la passerelle encode.
+Compatibilité navigateurs : encodage et décodage Opus 16 kHz en trames de 40 ms vérifiés dans Chromium 156 et Firefox 161 (spike S3, §10) ; Safari **à vérifier** avec la même page. Repli possible : le navigateur envoie du PCM et la passerelle encode.
 
 ---
 
@@ -574,7 +574,7 @@ Parades, de la plus efficace à la plus simple :
 3. Mettre en cache les messages répétés (ATIS, messages fixes des missions).
 4. Prendre une voix Piper « low », plus légère.
 
-### Résultat de S3 (2026-12-07, navigateurs ; Chromium seul pour l'instant)
+### Résultat de S3 (2026-12-07, navigateurs ; Chromium et Firefox pour l'instant)
 
 Page : `spikes/s3_browser/index.html`, autonome, publiée aussi en artifact privé pour les tests sur Firefox, Safari et iPhone.
 Elle lance les tests au chargement, sur un signal généré (440 Hz + 1200 Hz), puis propose un test sur une vraie voix (micro ou fichier audio).
@@ -584,15 +584,16 @@ Le contenu décodé est vérifié par la présence des deux tons (filtre de Goer
 
 | Capacité | Chromium 156 (Windows) | Chrome | Edge | Firefox | Safari macOS | Safari iPhone |
 |---|---|---|---|---|---|---|
-| API `AudioEncoder` / `AudioDecoder` | OK | à venir | à venir | à venir | à venir | à venir |
-| Encodeur 16 kHz mono 40 ms VoIP (`isConfigSupported`) | OK, toutes les options reconnues | | | | | |
-| Décodeur 16 kHz et 48 kHz | OK | | | | | |
-| Décodage des trames libopus natif (SILK WB 40 ms) | OK | | | | | |
-| Paquets de 40 ms en sortie d'encodeur | OK, SILK WB, un paquet de 40 ms | | | | | |
-| Taille des trames | 39 à 151 octets, 96 en moyenne, 19 kbit/s (natif : 112 octets) | | | | | |
-| Aller-retour encodage puis décodage | OK | | | | | |
-| Temps par trame | 0,26 ms à l'encodage, 0,07 ms au décodage | | | | | |
-| Voix réelle (fichier) | OK, 17 kbit/s | | | | | |
+| API `AudioEncoder` / `AudioDecoder` | OK | à venir | à venir | OK (161, Windows) | à venir | à venir |
+| Encodeur 16 kHz mono 40 ms VoIP (`isConfigSupported`) | OK, toutes les options reconnues | | | OK, mais `application` et `signal` ignorées | | |
+| Décodeur 16 kHz et 48 kHz | OK | | | OK | | |
+| Décodage des trames libopus natif (SILK WB 40 ms) | OK | | | OK | | |
+| Paquets de 40 ms en sortie d'encodeur | OK, SILK WB, un paquet de 40 ms | | | OK, CELT WB, deux trames de 20 ms par paquet | | |
+| Taille des trames | 39 à 151 octets, 96 en moyenne, 19 kbit/s (natif : 112 octets) | | | 304 à 319 octets, 64 kbit/s | | |
+| Débit forcé à 24 kbit/s (`bitrate: 24000`) | OK, 26 kbit/s | | | à mesurer | | |
+| Aller-retour encodage puis décodage | OK | | | OK | | |
+| Temps par trame | 0,26 ms à l'encodage, 0,07 ms au décodage | | | 0,16 ms et 0,20 ms | | |
+| Voix réelle | OK par fichier, 17 kbit/s | | | OK par le micro, `AudioContext` à 16 kHz direct, 58 kbit/s, écoute bonne | | |
 
 Constats utiles pour l'étape (c) :
 
@@ -604,8 +605,12 @@ Constats utiles pour l'étape (c) :
 3. `application: 'voip'` et `frameDuration: 40000` sont honorés : le paquet sort en SILK bande large, 40 ms d'un bloc, comme celui de SRS.
 4. Le cadre des artifacts refuse le micro ; sur le site VEAF, le micro passera par la permission normale du navigateur.
    La page prend donc aussi un fichier audio, pour tester la chaîne complète sur une vraie voix.
+5. Firefox ignore `application: 'voip'` : il encode en CELT, deux trames de 20 ms par paquet de 40 ms, à 64 kbit/s par défaut.
+   Un client SRS décode ce paquet sans difficulté (un décodeur Opus lit tous les modes), mais le débit triple, et le serveur SRS le relaie à chaque client à l'écoute.
+   Le client web doit donc fixer `bitrate` (24 kbit/s proposé) ; la page le teste depuis le 2026-12-07, la mesure Firefox reste à faire.
+6. Dans Firefox, un `AudioContext` à 16 kHz accepte directement la source micro : pas de rééchantillonnage à écrire.
 
-Verdicts de Firefox, Safari macOS et Safari iPhone : à venir, recopiés par David depuis le bloc « à copier » de la page.
+Verdicts de Chrome, Edge, Safari macOS et Safari iPhone, et débit forcé dans Firefox : à venir, recopiés par David depuis le bloc « à copier » de la page.
 
 #### Repli si Opus manque dans un navigateur
 

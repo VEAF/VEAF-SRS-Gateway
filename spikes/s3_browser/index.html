@@ -248,6 +248,16 @@ async function run() {
       const pe = e2.ms / e2.n, pd = d2.ms / e2.chunks.length;
       const grade = x => x < 10 ? 'OK' : x < 40 ? 'PARTIEL' : 'KO';
       set('perf', 'Temps par trame (250 trames)', grade(Math.max(pe, pd)), `encodage ${fmt(pe, 2)} ms, décodage ${fmt(pd, 2)} ms par trame de 40 ms`);
+      // Débit forcé : certains navigateurs ignorent 'voip' et encodent en CELT à 64 kbit/s.
+      const brCfg = {...encCfg, bitrate: 24000};
+      const brSup = await AudioEncoder.isConfigSupported(brCfg).catch(e => ({supported: false, e}));
+      log('isConfigSupported bitrate 24000', brSup.supported, brSup.config);
+      if (brSup.supported) {
+        const e3 = await encode(brCfg, pcmIn), s3 = packetStats(e3.chunks);
+        const d3 = await decode(e3.chunks.map(c => c.b), decRate), tc3 = toneCheck(d3.pcm, d3.rate);
+        const st = s3.durs.length === 1 && s3.durs[0] === 40 && tc3.ok ? (s3.kbps <= 30 ? 'OK' : 'PARTIEL') : 'KO';
+        set('br', 'Débit forcé à 24 kbit/s (bitrate)', st, `${fmt(s3.kbps)} kbit/s mesurés, ${fmt(s3.avg)} octets en moyenne ; mode : ${s3.modes.join(', ')} ; tons ${tc3.ok ? 'présents' : 'absents'}`);
+      } else set('br', 'Débit forcé à 24 kbit/s (bitrate)', 'KO', 'configuration refusée' + (brSup.e ? ' : ' + brSup.e : ''));
     } catch (e) { set('frames', 'Encodage Opus', 'KO', String(e)); log(e.stack || String(e)); }
   }
   finish();
