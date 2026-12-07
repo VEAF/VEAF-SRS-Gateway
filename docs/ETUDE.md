@@ -414,7 +414,8 @@ Reco : **la passerelle sur docker2** (VM Debian du même hyperviseur, qui héber
 - La passerelle est un client SRS comme un autre : elle rejoint `srs.veaf.org` sur les ports 5002 à 5502, ouverts à tous en TCP et UDP (`VEAF-Servers/docs/PARE-FEU.md`). Aucun port à ouvrir sur la machine DCS.
 - L'exe actuel ne sait parler qu'à `127.0.0.1` ; notre client n'a pas cette limite.
 - Elle est à côté du backend du site : utile pour (b) et (c).
-- Linux convient : Piper, Opus et faster-whisper y tournent. Seule l'option SAPI (voix Windows) disparaît.
+- Linux convient : Piper et Opus y tournent (prouvé par S1 bis). Seule l'option SAPI (voix Windows) disparaît.
+- Limite mesurée (S1 bis) : le CPU virtuel de docker2 est en `kvm64`, sans SSE4 ni AVX ; Piper y coûte environ 1 s de CPU par seconde de voix. Voir §10 et la décision D10.
 - Le pont depuis le bot devient un appel HTTPS de la machine DCS vers docker2, avec une clé, comme le site appelle déjà le bot dans l'autre sens.
 
 Charge restant sur la machine DCS : le serveur SRS route les paquets vers un client de plus par serveur, ce qu'il fait déjà pour chaque pilote.
@@ -542,9 +543,38 @@ Mesures, sur le PC de David (16 threads), à refaire sur docker2 :
 Fichiers d'écoute produits (hors git) : `spikes/s1_protocol/out/t1_rx_bleu.wav` et `t3_rx_bleu_virtuel.wav`.
 Le rééchantillonnage du spike est une simple interpolation linéaire ; la passerelle utilisera un vrai rééchantillonneur.
 
-### Spikes restants (non lancés)
+### Résultat de S1 bis (2026-12-07, docker2 vers Public 1)
 
-- **S1 bis — Sur un serveur live.** Le même script, depuis docker2, sur la fréquence de test 108.00 d'un serveur VEAF : le son ne revient qu'à l'émetteur. Prouve le chemin réseau docker2 → `srs.veaf.org` et mesure Piper sur docker2. Demande le go de David.
+Montage : `spikes/s1_protocol/s1bis_live.py`, dans un conteneur `python:3.12-slim` jetable sur docker2, vers `srs.veaf.org:5002` (Public 1, aucun joueur connecté).
+Un seul client, coalition 0, sans drapeau Gateway, aucune radio ; une phrase sur la fréquence de test 108.00, dont le serveur ne renvoie le son qu'à l'émetteur.
+Après l'essai, le dossier et l'image ont été supprimés de docker2.
+
+Verdict : **écho 98 sur 98**.
+
+| Mesure | Valeur |
+|---|---|
+| Version annoncée par le serveur | 2.4.1.0 |
+| Connexion (TCP, SYNC, mise en route UDP) | 0,1 s |
+| Cadence d'émission | 40,0 ms en moyenne, 41,8 ms au pire |
+| CPU pour émettre 3,9 s de voix | 0,04 s |
+| Piper, phrase de 3,9 s, deuxième appel | 1,33 s de temps réel, 4,1 s de CPU cumulé (les 4 vCPU pleins pendant 1,3 s) |
+
+**Constat bloquant pour docker2 : son CPU virtuel est le modèle générique « Common KVM processor » (type `kvm64` de l'hyperviseur).**
+Il n'expose ni SSSE3, ni SSE4, ni AVX (`/proc/cpuinfo`).
+
+- NumPy 2.4 refuse de démarrer (il exige x86-64-v2) ; il a fallu revenir à NumPy 2.3.
+- Piper tourne, mais sans les instructions vectorielles : environ 1 s de CPU par seconde de voix, contre environ 0,2 s sur le PC de David (mesure S1, plusieurs threads, à comparer avec prudence).
+- Toute la pile Python scientifique tend vers x86-64-v2 au minimum : rester en `kvm64` coince la passerelle sur de vieilles versions.
+- Avec des vCPU partagés, chaque message TTS occupe les 4 vCPU de docker2 pendant plus d'une seconde, et peut donc prendre du CPU à DCS.
+
+Parades, de la plus efficace à la plus simple :
+
+1. Passer le type de CPU de la VM docker2 en `host` (ou au moins `x86-64-v2-AES`, idéalement `x86-64-v3` pour AVX2) dans l'hyperviseur. Demande un redémarrage de la VM, qui héberge le site et la base du bot.
+2. Limiter Piper à 1 thread : la charge s'étale sur un seul cœur au lieu de quatre ; le message part un peu plus tard (synthèse phrase par phrase pendant l'émission).
+3. Mettre en cache les messages répétés (ATIS, messages fixes des missions).
+4. Prendre une voix Piper « low », plus légère.
+
+### Spikes restants (non lancés)
 - **S2 — STT.** Télécharger `faster-whisper` et les modèles `small` et `medium` (quelques centaines de Mo) ; mesurer le temps et la qualité sur des transmissions VEAF réelles, sur une machine comparable à celle des serveurs.
 - **S3 — Navigateur.** Page jetable : encoder et décoder de l'Opus 16 kHz en trames de 40 ms avec WebCodecs sur Chrome, Firefox et Safari.
 
@@ -552,7 +582,7 @@ Le rééchantillonnage du spike est une simple interpolation linéaire ; la pass
 
 ## Inconnues restantes
 
-1. Pas de GPU (David, 2026-12-07). Les vCPU des VM sont probablement partagés sur l'hyperviseur (David, 2026-12-07, à confirmer) : une charge lourde sur docker2 prend alors du CPU à DCS.
+1. Pas de GPU (David, 2026-12-07). Le CPU virtuel de docker2 est en `kvm64`, sans SSE4 ni AVX (mesure S1 bis) ; changer ce type dépend de l'hyperviseur. Les vCPU des VM sont probablement partagés sur l'hyperviseur (David, 2026-12-07, à confirmer) : une charge lourde sur docker2 prend alors du CPU à DCS.
 2. Le temps et la qualité réels de la STT en français radio (S2).
 3. La prise en charge d'Opus par WebCodecs dans Firefox et Safari (S3).
 4. La première release SRS qui contient les clients virtuels du mode Gateway (déduite des dates : 2.3.4.0).
@@ -608,6 +638,11 @@ Reco : S1 en local d'abord, puis sur 108.00 ; S2 et S3 avant de figer (b) et (c)
 **D8 — Périmètre de l'étape c.**
 - Écoute seule d'abord (reco) : moins de risques, aucun impact sur les pilotes ; l'émission arrive dans un second temps.
 - Écoute et émission d'un coup : le besoin complet ; demande de décider quel rôle Discord peut parler.
+
+**D10 — Type de CPU de la VM docker2 (après S1 bis).**
+- Passer en `host` ou `x86-64-v3` : Piper bien plus rapide, pile Python à jour ; demande un redémarrage de docker2 (site, base du bot), à faire par l'administrateur de l'hyperviseur.
+- Garder `kvm64` : rien à toucher ; Piper limité à 1 thread, cache des messages répétés, NumPy figé avant 2.4.
+Reco : demander le passage en `host` à l'occasion d'une maintenance ; en attendant, Piper sur 1 thread avec cache.
 
 **D9 — Données personnelles (avant l'étape b).**
 Durée de conservation du journal, qui le lit, comment les joueurs sont informés.
