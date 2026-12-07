@@ -305,6 +305,62 @@ def test_aircraft_designation(text, said):
     assert say(text) == said
 
 
+def marked(text: str) -> str:
+    """Le texte réécrit, repères visibles : « / » entre deux groupes, « · » entre deux symboles."""
+    return rule._marked(text).replace(Pause.GROUP, " / ").replace(Pause.SYMBOL, " · ")
+
+
+MGRS_SAID = (
+    "trente-six Sierra / X-ray · Alpha / sept · neuf · unité · cinq · trois"
+    " / quatre · deux · six · neuf · deux"
+)
+
+
+@pytest.mark.parametrize(
+    "text", ["36 S XA 79153 42692", "36SXA7915342692", "36S XA 79153 42692", "36 SXA 7915342692"]
+)
+def test_mgrs(text):
+    assert marked(text) == f" / {MGRS_SAID} / "
+
+
+def test_mgrs_in_davids_sentence():
+    assert marked("Un A-10 repéré : 36 S XA 79153 42692") == f"Un ah dix repéré : / {MGRS_SAID} / "
+    segments = rule.segments("Un A-10 repéré : 36 S XA 79153 42692", FR)
+    assert segments[:5] == ["Un ah dix repéré :", 0.375, "trente-six Sierra", 0.375, "X-ray"]
+    assert segments[5:8] == [0.25, "Alpha", 0.375]
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("4Q FJ 12 34", " / quatre Québec / Foxtrott · Djouliette / unité · deux / trois · quatre / "),
+        ("60X VV 1 2", " / soixante X-ray / Victor · Victor / unité / deux / "),
+    ],
+)
+def test_mgrs_bounds(text, said):
+    assert marked(text) == said
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "61S XA 79153 42692",  # zone au-delà de 60
+        "36I XA 79153 42692",  # bande I
+        "36S XW 79153 42692",  # ligne du carré au-delà de V
+        "36S XA 7915 42692",  # easting et northing de longueurs différentes
+        "36S XA 791534269",  # nombre impair de chiffres
+        "36S XA 79153426921234",  # plus de 10 chiffres
+        "A36S XA 79153 42692",  # collé à une lettre
+    ],
+)
+def test_not_mgrs(text):
+    assert "X-ray" not in rule.transform(text)
+
+
+def test_nato_alphabet_covers_the_alphabet():
+    assert len(radio_speech.NATO) == 26 and radio_speech.NATO["X"] == "X-ray"
+
+
 def test_letter_names_cover_the_alphabet():
     assert len(radio_speech.LETTER_NAMES) == 26 and radio_speech.LETTER_NAMES["A"] == "ah"
 

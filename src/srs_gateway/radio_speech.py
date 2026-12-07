@@ -22,6 +22,9 @@ https://www.sia.aviation-civile.gouv.fr/pub/media/reglementation/file/p/h/phrase
 - Désignation d'avion ou de système (1 à 3 lettres, un tiret, un nombre) : les lettres, puis le nombre
   en mots (décision de David du 2026-12-07) : « A-10 » → « ah dix », « F-16 » → « èf seize », « SA-6 » →
   « S-A six ». Une lettre majuscule seule se dit par son nom.
+- Coordonnées MGRS (« 36 S XA 79153 42692 ») : la zone en mots, la bande et le carré en alphabet OTAN,
+  easting et northing chiffre par chiffre, avec les silences d'une coordonnée (décision de David du
+  2026-12-07) : « trente-six Sierra · X-ray · Alpha · sept · neuf · unité · cinq · trois · quatre … ».
 - Sigles (2 à 5 majuscules) : épelés (§1-C2, §1-D), sauf ceux de la liste des mots.
 
 La règle ne vaut que pour les voix françaises : elle produit des mots français.
@@ -34,7 +37,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-RULE_VERSION = 5
+RULE_VERSION = 6
 
 
 class Pause(StrEnum):
@@ -125,6 +128,27 @@ _COORD = (
 _DCS_LAT = r"(?<![\w])([NS])\s?(\d{2})(\d{2})[.,](\d+)()()(?!\d)"
 _DCS_LON = r"(?<![\w])([EWO])\s?(\d{3})(\d{2})[.,](\d+)()()(?!\d)"
 _SEP = r"[\s,;/]+"
+# MGRS : zone 1 à 60, bande C à X sans I ni O, carré de 100 km (colonne A à Z, ligne A à V, sans I ni O),
+# easting et northing de même longueur (1 à 5 chiffres), séparés par une espace ou collés.
+# « 36 S XA 79153 42692 », « 36SXA7915342692 », « 36S XA 7915 4269 ».
+_MGRS_RE = re.compile(
+    r"(?<![\w.,])([1-9]|[1-5]\d|60)\s?([C-HJ-NP-X])\s?([A-HJ-NP-Z])([A-HJ-NP-V])\s?(\d{1,10}(?:\s\d{1,5})?)"
+    r"(?![\w]|[.,]\d)"
+)
+# Alphabet OTAN, écrit pour que fr_FR-siwis le dise bien (phonèmes vérifiés le 2026-12-07) : lus à la
+# française, Romeo, India, Juliett, November, Foxtrot et Uniform sortaient « romeuo », « inn » nasal,
+# « julliette », « novembé », « foxtro », « unifor ».
+NATO = dict(
+    zip(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        (
+            *("Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrott", "Golf", "Hotel", "Inndia"),
+            *("Djouliette", "Kilo", "Lima", "Mike", "Novèmbeur", "Oscar", "Papa", "Québec", "Roméo"),
+            *("Sierra", "Tango", "Iouniform", "Victor", "Whiskey", "X-ray", "Yankee", "Zulu"),
+        ),
+        strict=True,
+    )
+)
 _COORD_PAIR_RES = [re.compile(_COORD + _SEP + _COORD), re.compile(_DCS_LAT + _SEP + _DCS_LON)]
 _COORD_RES = [re.compile(_COORD), re.compile(_DCS_LAT), re.compile(_DCS_LON)]
 _DEGREES_RE = re.compile(r"(\d)\s?°(?:\s?C\b)?")
@@ -249,6 +273,24 @@ def _coordinate(m: re.Match, offset: int = 0) -> str:
         if sec_frac:
             groups.append(["décimale", *_symbols(sec_frac)])
     return Pause.GROUP.join(Pause.SYMBOL.join(g) for g in groups)
+
+
+def _mgrs(m: re.Match) -> str:
+    """Une coordonnée MGRS, avec les repères de pause d'une coordonnée ; le texte tel quel si l'easting et
+    le northing n'ont pas la même longueur."""
+    zone, band, column, row, numbers = m.groups()
+    parts = numbers.split()
+    if len(parts) == 1:
+        half, odd = divmod(len(numbers), 2)
+        parts = [] if odd or half > 5 else [numbers[:half], numbers[half:]]
+    if len(parts) != 2 or len(parts[0]) != len(parts[1]):
+        return m.group(0)
+    groups = [
+        f"{cardinal(int(zone))} {NATO[band]}",
+        Pause.SYMBOL.join((NATO[column], NATO[row])),
+        *(Pause.SYMBOL.join(_symbols(p)) for p in parts),
+    ]
+    return f"{Pause.GROUP}{Pause.GROUP.join(groups)}{Pause.GROUP}"
 
 
 def _tidy(text: str) -> str:
@@ -408,6 +450,7 @@ class RadioSpeech:
             )
         for coord_re in _COORD_RES:
             text = coord_re.sub(lambda m: f"{group}{_coordinate(m)}{group}", text)
+        text = _MGRS_RE.sub(_mgrs, text)
         text = _DEGREES_RE.sub(lambda m: f"{m.group(1)} degrés", text)
         text = _MINUS_RE.sub("moins ", text)
         text = _TIME_RE.sub(lambda m: f" {_time(m)} ", text)

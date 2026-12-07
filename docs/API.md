@@ -152,7 +152,7 @@ Un `400` ne renvoie jamais le texte reçu : il peut venir d'un marqueur F10.
 
 ### Parler radio
 
-Avant la synthèse, la passerelle réécrit le texte comme un opérateur le dirait à la radio : c'est la règle « parler radio » (`src/srs_gateway/radio_speech.py`, version 5).
+Avant la synthèse, la passerelle réécrit le texte comme un opérateur le dirait à la radio : c'est la règle « parler radio » (`src/srs_gateway/radio_speech.py`, version 6).
 Elle vaut pour tous les canaux et toutes les requêtes `/say` dont la voix est française (`fr_…`).
 Avec une voix d'une autre langue, le texte part tel quel : la règle produit des mots français.
 Le contrat ne change pas : le champ `text` reste le texte écrit, et les journaux gardent ce texte-là.
@@ -171,6 +171,7 @@ Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), 
 | `N30°33.345 E032°45.444` | « Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, Est zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre » | décision de David (2026-12-07) ; dite lentement, voir plus bas |
 | `N41°36'12"` | « … trois six minutes unité deux secondes » | même règle |
 | `N3645.252 E02536.525` | format DCS sans signe degré (DDMM.mmm, DDDMM.mmm), dit comme `N36°45.252 E025°36.525` ; les décimales sont exigées | même règle |
+| `36 S XA 79153 42692`, `36SXA7915342692`, `36S XA 7915 4269` | « trente-six Sierra · X-ray · Alpha · sept · neuf · unité · cinq · trois · quatre · deux · six · neuf · deux » : coordonnée MGRS, la zone en mots, la bande et le carré en alphabet OTAN, easting et northing chiffre par chiffre ; dite lentement comme une coordonnée géographique (silence de groupe entre zone et bande, carré, easting, northing ; silence de symbole entre les deux lettres du carré et entre les chiffres). Reconnue seulement si : zone 1 à 60, bande C à X sans I ni O, carré colonne A à Z et ligne A à V sans I ni O, easting et northing de même longueur (1 à 5 chiffres) | décision de David (2026-12-07) |
 | `trafic 11 heures` | « onze heures » : une quantité ; c'est aussi le code horaire du manuel | manuel §1-E |
 | `500€`, `1 €`, `12,50 €`, `0,50 €`, `12$`, `50 %`, `2,5 %`, `1 500 €`, `1.000 €` | « cinq cents euros », « un euro », « douze euros cinquante », « cinquante centimes », « douze dollars », « cinquante pour cent », « deux virgule cinq pour cent », « mille cinq cents euros », « mille euros » : un nombre suivi de `€`, `$` ou `%`, collé ou séparé par une espace, est une quantité, et le symbole se dit en mots. Devant `€` ou `$`, une espace entre les milliers est comprise, et trois chiffres après le point ou la virgule sont des milliers | décision de David (2026-12-07) : `500€` se disait « cinq zéro zéro », le symbole n'étant pas vu comme un mot |
 | `14h30`, `9h05`, `14h`, `1h` | « quatorze heures trente », « neuf heures cinq », « quatorze heures », « une heure » : une heure de 0 à 23 h, minutes facultatives ; `48h` reste « quarante-huit h » | décision de David (2026-12-07) |
@@ -191,6 +192,7 @@ Ce que le manuel ne tranche pas, décidé ici :
 - **Au-delà de 999 999 999**, un nombre se dit chiffre par chiffre, même devant une unité.
 - **Les décimales d'une coordonnée se disent toutes**, zéros de fin compris : elles portent la précision. Celles d'une fréquence ou d'un Mach suivent le manuel §1-F (zéros de fin omis).
 - **Le point et la virgule sont tous deux des séparateurs décimaux** : `118.1` et `118,1` se disent pareil. Ne pas écrire de séparateur de milliers (`3,500` se dirait « trois décimale cinq »).
+- **Alphabet OTAN** (MGRS) : écrit pour que la voix le dise bien. Lus tels quels, six mots sortent mal ; ils sont écrits `Foxtrott`, `Inndia`, `Djouliette`, `Novèmbeur`, `Roméo`, `Iouniform` (phonèmes vérifiés, écoute de David à faire).
 - **« Est » s'écrit « Èst » pour Piper** : écrit « Est », la voix le prononce comme le verbe (« è »).
 
 Graphie d'un sigle épelé, choisie à l'oreille par David le 2026-12-07 avec `fr_FR-siwis-medium` : **lettres reliées par des tirets** (`U-H-F`). Les autres graphies essayées, dans des phrases, ont été rejetées : points, noms de lettres (« vé-e-a-èf »), lettres synthétisées une par une puis recollées.
