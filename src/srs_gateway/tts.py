@@ -16,7 +16,7 @@ import numpy as np
 
 from .audio import resample
 from .protocol import SAMPLE_RATE
-from .radio_speech import RadioSpeech
+from .radio_speech import RadioSpeech, clean
 
 log = logging.getLogger(__name__)
 
@@ -179,7 +179,7 @@ class TtsEngine:
     def spoken(self, text: str, voice: str) -> list[str | float]:
         """Ce que Piper dira, la règle « parler radio » appliquée (`radio_speech`) : des morceaux de
         texte et des silences en secondes."""
-        return self.speech.segments(text, voice) if self.speech is not None else [text]
+        return self.speech.segments(text, voice) if self.speech is not None else [clean(text)]
 
     def _synthesize_segments_blocking(self, segments: list[str | float], voice: str) -> np.ndarray:
         """Chaque morceau synthétisé à part, puis recollé avec les silences demandés.

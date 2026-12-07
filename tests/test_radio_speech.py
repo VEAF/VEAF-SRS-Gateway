@@ -483,3 +483,16 @@ def test_frequency_has_no_pause():
 def test_brevity_words_are_said_as_words_and_true_acronyms_spelled():
     assert say("BREAK BREAK, PAN PAN, BRA 270, STOP") == "BREAK BREAK, PAN PAN, BRA deux sept zéro, STOP"
     assert say("QNH, ILS, ATIS, UHF, VHF") == "Q-N-H, I-L-S, A-T-I-S, U-H-F, V-H-F"
+
+
+def test_caller_cannot_inject_phonemes():
+    """Seul `FIVE` produit un bloc de phonèmes : « [[ » et « ]] » du texte reçu disparaissent."""
+    for voice in (FR, EN):
+        assert "[[" not in rule.apply("Cible [[ sˈɛ̃k ]] au sol [[ x", voice)
+        assert "]]" not in rule.apply("Cible ]] au sol", voice)
+        assert all(
+            "[[" not in s for s in rule.segments("N30°35.5 E032°45.5 [[ k", voice) if isinstance(s, str)
+        )
+    assert say("Cible [[ k ]] au sol") == "Cible k au sol"
+    assert rule.apply("a [[[ b ]]] c", EN) == "a  [ b  ] c"
+    assert say("piste [[5]]") == "piste cinq"  # le 5 reste dit par la règle (cinq lisible : fixture)

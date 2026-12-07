@@ -132,6 +132,7 @@ Le texte de `/say` est synthétisé après la réponse `202` : une synthèse qui
 | `file` | MP3 ou OGG (Vorbis ou Opus), reconnu à ses premiers octets ; coupé à `max_audio_seconds` (180 s) |
 
 Les caractères de contrôle (sauts de ligne compris) du texte et du nom sont remplacés par des espaces.
+Avant la synthèse, `[[` et `]]` du texte sont aussi remplacés par des espaces, quelle que soit la voix : Piper lirait ce qu'ils entourent comme des phonèmes bruts, et un bloc mal formé ferait échouer le message. Seule la règle « parler radio » en produit (le chiffre 5). Les journaux gardent le texte reçu.
 Les champs inconnus sont ignorés.
 Un `400` ne renvoie jamais le texte reçu : il peut venir d'un marqueur F10.
 

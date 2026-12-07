@@ -46,6 +46,17 @@ class Pause(StrEnum):
 
 DEFAULT_PAUSES = {Pause.SYMBOL: 0.25, Pause.GROUP: 0.375, Pause.LAT_LON: 0.75}
 _PAUSES_RE = re.compile("([\x01\x02\x03])")
+# Retiré du texte de l'appelant : nos repères de pause, et les bornes d'un bloc de phonèmes de Piper
+# (« [[ … ]] » : un bloc mal formé ou un phonème inconnu peut faire échouer la synthèse). Seul `FIVE`
+# produit un bloc.
+_CALLER_RE = re.compile("[\x01\x02\x03]|\\[\\[|\\]\\]")
+
+
+def clean(text: str) -> str:
+    """Le texte de l'appelant sans repère de pause ni borne de bloc de phonèmes."""
+    return _CALLER_RE.sub(" ", text)
+
+
 _AROUND_PAUSE_RE = re.compile(" ?([\x01\x02\x03]) ?")
 
 # Un chiffre dit seul (numéro, coordonnée, fréquence). Le 5 est donné à Piper en phonèmes, k doublé :
@@ -263,9 +274,10 @@ class RadioSpeech:
         return voice.lower().startswith("fr")
 
     def apply(self, text: str, voice: str) -> str:
-        """Texte → texte dit par Piper, sans les silences. Inchangé pour une voix non française."""
+        """Texte → texte dit par Piper, sans les silences. Pour une voix non française, seulement nettoyé
+        (`clean`)."""
         if not self.applies_to(voice):
-            return text
+            return clean(text)
         return self.transform(text)
 
     def transform(self, text: str) -> str:
@@ -281,7 +293,7 @@ class RadioSpeech:
         Un silence réglé à 0 ne coupe pas le texte. Un texte sans coordonnée donne un seul morceau.
         """
         if not self.applies_to(voice):
-            return [text]
+            return [clean(text)]
         out: list[str | float] = []
         for part in _PAUSES_RE.split(self._marked(text)):
             if part in DEFAULT_PAUSES:
@@ -306,7 +318,7 @@ class RadioSpeech:
 
     def _marked(self, text: str) -> str:
         """Le texte réécrit, avec les repères de pause (`Pause`) des coordonnées."""
-        text = _PAUSES_RE.sub(" ", text)
+        text = clean(text)  # avant le lexique : sa sortie est de la configuration, pas de l'appelant
         if self.lexicon:
             text = self._lexicon_re().sub(lambda m: self.lexicon[m.group(0)], text)
         group = Pause.GROUP
