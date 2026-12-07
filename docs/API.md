@@ -448,6 +448,9 @@ Trames binaires (petit-boutiste) :
   Les paquets chiffrés ne descendent pas : le navigateur n'a pas de clé.
 - Sécurité par coalition : la passerelle lit `COALITION_AUDIO_SECURITY` et `GLOBAL_LOBBY_FREQUENCIES` dans les réglages du serveur.
   Quand elle est active, l'utilisateur n'entend que sa coalition, sauf sur les fréquences de lobby.
+  Limite connue : l'utilisateur choisit librement sa coalition dans `tune`, le ticket ne la borne pas.
+  Sans effet chez VEAF, où `COALITION_AUDIO_SECURITY` est coupée sur tous les serveurs (`docs/ETUDE.md` §2.3) : tout client SRS y entend déjà tous les camps.
+  Avant d'activer cette sécurité sur un serveur, ajouter au ticket les coalitions permises, choisies par le site, et les imposer dans `tune`.
 - La radio qui émet n'entend rien pendant l'émission, comme SRS (`IRL_RADIO_TX`).
 - La voix de l'utilisateur ne lui revient pas ; les doublons (deux relais du même paquet) sont écartés.
 - Les messages de la passerelle (`/say`, `/play`) descendent aussi : un utilisateur web les entend sur sa fréquence.
