@@ -79,6 +79,15 @@ def _clean(text: str) -> str:
 
 # --------------------------------------------------------------------------- Application
 
+_api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+
+def check_key(request: Request, key: Annotated[str | None, Depends(_api_key_header)]) -> None:
+    """Clé d'API en en-tête `X-API-Key`, comparée en temps constant. Vérifiée avant de lire le corps."""
+    expected = request.app.state.gateway.settings.api_key
+    if not key or not hmac.compare_digest(key.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="clé absente ou fausse")
+
 
 def create_app(gateway: Gateway) -> FastAPI:
     settings = gateway.settings
@@ -105,12 +114,6 @@ def create_app(gateway: Gateway) -> FastAPI:
     @app.exception_handler(RequestValidationError)
     async def _validation(_request: Request, exc: RequestValidationError):
         return JSONResponse(status_code=400, content={"detail": jsonable(exc.errors())})
-
-    api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
-
-    def check_key(key: Annotated[str | None, Depends(api_key_header)]) -> None:
-        if not key or not hmac.compare_digest(key.encode(), settings.api_key.encode()):
-            raise HTTPException(status_code=401, detail="clé absente ou fausse")
 
     async def read_limited(request: Request, limit: int) -> bytes:
         """Lit le corps sans dépasser `limit` octets ; au-delà : 413, sans tout lire."""
