@@ -303,7 +303,7 @@ def test_full_message():
     )
 
 
-S, G, L = 0.5, 0.75, 1.5  # pauses par défaut : symbole, groupe, latitude/longitude
+S, G, L = 0.25, 0.375, 0.75  # pauses par défaut : symbole, groupe, latitude/longitude
 
 
 def test_coordinate_segments_three_pause_levels():

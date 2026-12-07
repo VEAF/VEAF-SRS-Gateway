@@ -45,7 +45,7 @@ def test_speech_defaults_and_overrides(tmp_path, monkeypatch):
 def test_speech_pauses(tmp_path, monkeypatch):
     monkeypatch.setenv(ENV_API_KEY, KEY)
     s = load_settings(write(tmp_path, BASE))
-    assert s.speech.pauses == {Pause.SYMBOL: 0.5, Pause.GROUP: 0.75, Pause.LAT_LON: 1.5}
+    assert s.speech.pauses == {Pause.SYMBOL: 0.25, Pause.GROUP: 0.375, Pause.LAT_LON: 0.75}
     text = "[speech]\npause_symbol = 0\npause_group = 1\npause_lat_lon = 2.5\n" + BASE
     s = load_settings(write(tmp_path, text))
     assert s.speech.pauses == {Pause.SYMBOL: 0.0, Pause.GROUP: 1.0, Pause.LAT_LON: 2.5}

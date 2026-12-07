@@ -44,7 +44,7 @@ class Pause(StrEnum):
     LAT_LON = "\x03"  # entre la latitude et la longitude
 
 
-DEFAULT_PAUSES = {Pause.SYMBOL: 0.5, Pause.GROUP: 0.75, Pause.LAT_LON: 1.5}
+DEFAULT_PAUSES = {Pause.SYMBOL: 0.25, Pause.GROUP: 0.375, Pause.LAT_LON: 0.75}
 _PAUSES_RE = re.compile("([\x01\x02\x03])")
 _AROUND_PAUSE_RE = re.compile(" ?([\x01\x02\x03]) ?")
 

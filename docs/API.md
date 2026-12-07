@@ -188,11 +188,12 @@ La passerelle synthétise chaque symbole à part, retire le silence que Piper me
 
 | Où | Défaut | Réglage |
 |---|---|---|
-| entre deux symboles d'un même groupe (« trois », « zéro ») | 0,5 s | `pause_symbol` |
-| entre deux groupes : hémisphère, degrés, minutes, décimales, secondes ; et avant et après la coordonnée | 0,75 s | `pause_group` |
-| entre la latitude et la longitude | 1,5 s | `pause_lat_lon` |
+| entre deux symboles d'un même groupe (« trois », « zéro ») | 0,25 s | `pause_symbol` |
+| entre deux groupes : hémisphère, degrés, minutes, décimales, secondes ; et avant et après la coordonnée | 0,375 s | `pause_group` |
+| entre la latitude et la longitude | 0,75 s | `pause_lat_lon` |
 
-`N30°33.345 E032°45.444` : « Nord » · « trois · zéro · degrés » · « trois · trois · minutes » · « décimale · trois · quatre · cinq » ‖ « Èst » · …, soit environ 24 s à l'antenne au lieu de 10.
+`N30°33.345 E032°45.444` : « Nord » · « trois · zéro · degrés » · « trois · trois · minutes » · « décimale · trois · quatre · cinq » ‖ « Èst » · …, soit 19,6 s à l'antenne pour « Cible en N30°33.345 E032°45.444, au sol. », au lieu de 9,3 s sans pause (mesuré le 2026-12-07).
+Ces défauts sont la moitié des premiers réglages (0,5 / 0,75 / 1,5 s), jugés trop lents à l'écoute par David le 2026-12-07.
 Un silence réglé à 0 laisse le texte d'un seul tenant à cet endroit.
 Les fréquences et les autres nombres n'ont pas de silence.
 
