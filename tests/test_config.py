@@ -94,6 +94,7 @@ def test_example_config_is_valid(monkeypatch):
     assert [x.srs_port for x in s.servers] == [5002, 5102, 5202, 5302, 5402, 5502]
     assert [(c.id, c.name, c.connections) for c in s.channels] == [("missions", "VEAF Missions", 3)]
     assert s.limits.max_queue == 20
+    assert s.speech.words == frozenset({"SEAD", "JTAC", "NOTAM", "OK", "AWACS"})
 
 
 def test_example_config_commented_channels_are_valid(tmp_path, monkeypatch):

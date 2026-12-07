@@ -134,6 +134,52 @@ Les caractères de contrôle (sauts de ligne compris) du texte et du nom sont re
 Les champs inconnus sont ignorés.
 Un `400` ne renvoie jamais le texte reçu : il peut venir d'un marqueur F10.
 
+### Parler radio
+
+Avant la synthèse, la passerelle réécrit le texte comme un opérateur le dirait à la radio : c'est la règle « parler radio » (`src/srs_gateway/radio_speech.py`, version 1).
+Elle vaut pour tous les canaux et toutes les requêtes `/say` dont la voix est française (`fr_…`).
+Avec une voix d'une autre langue, le texte part tel quel : la règle produit des mots français.
+Le contrat ne change pas : le champ `text` reste le texte écrit, et les journaux gardent ce texte-là.
+Le cache TTS est indexé sur le texte réécrit : un changement de la règle ne ressert jamais un ancien rendu.
+
+Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), conforme à SERA.14035 : <https://www.sia.aviation-civile.gouv.fr/pub/media/reglementation/file/p/h/phraseo_chap01_2017.pdf>.
+
+| Écrit | Dit | Source |
+|---|---|---|
+| `1` | « unité » | manuel §1-C1 |
+| `150`, `455`, `060` | « unité cinq zéro », « quatre cinq cinq », « zéro six zéro » : chiffre par chiffre | manuel §1-E |
+| `100`, `200`, `3500`, `12000` | « cent », « deux cents », « trois mille cinq cents », « unité deux mille » : les multiples de cent et de mille en mots | manuel §1-E |
+| `cap 100`, `piste 05`, `QNH 1022`, `transpondeur 2400` | chiffre par chiffre même pour un multiple de cent ; les milliers restent en mots (`QNH 1000` : « mille ») | manuel §1-E |
+| `118.000`, `118.050`, `118,1` | « unité unité huit décimale zéro », « … décimale zéro cinq », « … décimale unité » : les zéros de fin tombent, une décimale reste | manuel §1-F |
+| `N30°33.345 E032°45.444` | « Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, Est zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre » | décision de David (2026-12-07) |
+| `N41°36'12"` | « … trois six minutes unité deux secondes » | même règle |
+| `-15°C`, `180°` | « moins unité cinq degrés », « unité huit zéro degrés » | manuel §1-E |
+| `F-16`, `Enfield 1-1` | « F unité six », « Enfield unité unité » | règle des nombres |
+| `VEAF`, `VHF` | épelés : « V, E, A, F » | manuel §1-C2 et §1-D |
+| `SEAD`, `JTAC`, `NOTAM`, `OK`, `AWACS` | comme un mot | liste `speech.words` |
+
+Ce que le manuel ne tranche pas, décidé ici :
+
+- **Un sigle, c'est 2 à 5 majuscules sans accent, seules** (pas collées à une minuscule : `MiG` reste un mot). Un mot de 6 majuscules ou plus (« ATTENTION ») se lit comme un mot : c'est un mot écrit en capitales, pas un sigle. Raison : un message de mission écrit en capitales ne doit pas être épelé mot à mot ; les sigles de la radio tiennent en 5 lettres.
+- **Tout nombre suit le manuel**, pas seulement les fréquences et les coordonnées : « Mission 3 » devient « Mission trois », « 10 minutes » devient « unité zéro minutes ». Raison : c'est la règle générale du manuel (§1-E), et elle évite de deviner ce qu'est un nombre « aéronautique ».
+- **Les décimales d'une coordonnée se disent toutes**, zéros de fin compris : elles portent la précision. Celles d'une fréquence ou d'un Mach suivent le manuel §1-F (zéros de fin omis).
+- **Le point et la virgule sont tous deux des séparateurs décimaux** : `118.1` et `118,1` se disent pareil. Ne pas écrire de séparateur de milliers (`3,500` se dirait « trois décimale cinq »).
+- **« Est » s'écrit « Èst » pour Piper** : écrit « Est », la voix le prononce comme le verbe (« è »).
+
+Graphie d'un sigle épelé, mesurée le 2026-12-07 avec `fr_FR-siwis-medium` : **lettres séparées par des points, sans point final** (`V.E.A.F`).
+
+| Graphie | Ce que fait Piper |
+|---|---|
+| `VEAF` | « vif » : lu comme un mot anglais ; `UHF` donne « uf » |
+| `V E A F` | une lettre par mot : pause anormale entre les lettres (« VH … F ») |
+| `V-E-A-F` | un seul mot, mais `I-L-S` devient « yèlès » et `J-T-A-C` « jitacé » |
+| `V.E.A.F` | un seul mot, une lettre par syllabe : c'est ainsi qu'espeak épelle de lui-même `VHF`. Reste : une voyelle suivie d'une lettre qui commence par une voyelle se lie (`I.L.S` → « yèlès », `A.T.I.S` → « a-té-yès ») |
+
+`[speech]` dans la configuration :
+
+- `words` : sigles dits comme un mot. La liste du fichier remplace celle par défaut (`SEAD`, `JTAC`, `NOTAM`, `OK`, `AWACS`).
+- `[speech.lexicon]` : remplacements mot pour mot, appliqués avant la règle (par exemple `JTAC = "djé-tac"` pour imposer une prononciation). Le texte de remplacement passe ensuite par la règle.
+
 ### Canaux et connexions
 
 Chaque canal ouvre `connections` connexions SRS sur chaque serveur, chacune avec son GUID, sous le nom du canal, numéroté s'il y en a plusieurs (« VEAF Missions 1 », « VEAF Missions 2 »…).
