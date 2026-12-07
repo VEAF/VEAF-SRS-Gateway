@@ -628,6 +628,10 @@ def test_caller_cannot_inject_phonemes():
         ("2000000 $", "deux millions de dollars"),
         ("carburant 80%, retour base", "carburant quatre-vingts pour cent, retour base"),
         ("1 500 €", "mille cinq cents euros"),  # espace entre les milliers
+        ("cap 270 500 €", "cap deux sept zéro cinq cents euros"),  # un cap, puis un montant
+        ("QNH 1013 500 $", "Q-N-H unité zéro unité trois cinq cents dollars"),
+        ("niveau 180 500 €", "niveau unité huit zéro cinq cents euros"),
+        ("entre 20 50 %", "entre vingt cinquante pour cent"),  # pas de milliers devant %
         ("2\u00a0000\u00a0000 €", "deux millions d'euros"),
         ("1\u202f500 $", "mille cinq cents dollars"),
         ("1.000 €", "mille euros"),  # trois chiffres après le point : des milliers

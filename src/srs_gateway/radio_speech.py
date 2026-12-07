@@ -165,7 +165,7 @@ _MINUS_RE = re.compile(r"(?<![\w-])-(?=\d)")
 # Heure du jour : « 14h30 », « 9h05 », « 14 h » (0 à 23 h, minutes facultatives)
 _TIME_RE = re.compile(r"(?<![\w.,])([01]?\d|2[0-3])\s?h\s?([0-5]\d)?(?!\w)")
 # Nombre suivi d'un symbole d'unité : « 500€ », « 1 € », « 50 % », « 12,50 $ », « 1 500 € » (espace,
-# insécable ou fine entre les milliers).
+# insécable ou fine entre les milliers ; pour « € » et « $ » seulement, voir `RadioSpeech._symbol`).
 _SYMBOL_RE = re.compile(r"(?<![\w.,])(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,](\d+))?\s?([€$%])")
 _THOUSANDS_SEP_RE = re.compile(r"[ \u00a0\u202f]")
 # Symbole → (singulier, pluriel, sous-unité au singulier, au pluriel)
@@ -319,7 +319,7 @@ def _quantity_decimal(whole: str, fraction: str) -> str:
     return f"{cardinal(int(whole))} virgule {' '.join(tail) or 'zéro'}"
 
 
-def _symbol(m: re.Match) -> str:
+def _symbol(whole: str, fraction: str | None, symbol: str) -> str:
     """Un nombre suivi de « € », « $ » ou « % » : une quantité, le symbole dit en mots.
 
     « 500€ » → « cinq cents euros », « 1 € » → « un euro », « 12,50 € » → « douze euros cinquante »,
@@ -327,7 +327,6 @@ def _symbol(m: re.Match) -> str:
     Devant « € » ou « $ », trois chiffres après un point ou une virgule sont des milliers : « 1.000 € »
     → « mille euros » (un montant n'a jamais trois décimales).
     """
-    whole, fraction, symbol = m.groups()
     whole = _THOUSANDS_SEP_RE.sub("", whole)
     if symbol == "%":
         said = _quantity_decimal(whole, fraction) if fraction else cardinal(int(whole))
@@ -464,7 +463,8 @@ class RadioSpeech:
         text = _DEGREES_RE.sub(lambda m: f"{m.group(1)} degrés", text)
         text = _MINUS_RE.sub("moins ", text)
         text = _TIME_RE.sub(lambda m: f" {_time(m)} ", text)
-        text = _SYMBOL_RE.sub(lambda m: f" {_symbol(m)} ", text)
+        source = text
+        text = _SYMBOL_RE.sub(lambda m: f" {self._symbol(m, source)} ", source)
         text = _DESIGNATION_RE.sub(lambda m: f" {designation(m)} ", text)
         source = text  # le mot autour d'un nombre se lit dans le texte d'avant la substitution
         text = _DECIMAL_RE.sub(lambda m: f" {self._decimal(m, source)} ", source)
@@ -491,6 +491,19 @@ class RadioSpeech:
             glued_before.group(1) if glued_before else "",
             glued_after.group(0) if glued_after else "",
         )
+
+    @classmethod
+    def _symbol(cls, m: re.Match, text: str) -> str:
+        """Un nombre suivi de « € », « $ » ou « % » (`_symbol`). Des groupes séparés par une espace ne
+        forment un seul nombre que devant « € » ou « $ », et pas après un mot de numéro : « cap 270 500 € »
+        est un cap, puis un montant ; « 20 50 % » deux nombres."""
+        whole, fraction, symbol = m.groups()
+        groups = _THOUSANDS_SEP_RE.split(whole)
+        if len(groups) > 1:
+            before = cls._context(text, m.start(1), m.end(1))[0]
+            if symbol == "%" or before in _NUMBER_BEFORE or before in _FLIGHT_LEVEL or before == "sur":
+                return f"{' '.join(groups[:-1])} {_symbol(groups[-1], fraction, symbol)}"
+        return _symbol(whole, fraction, symbol)
 
     @classmethod
     def _decimal(cls, m: re.Match, text: str) -> str:
