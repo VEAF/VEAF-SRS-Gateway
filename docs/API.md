@@ -477,7 +477,8 @@ Trames binaires (petit-boutiste) :
 - Mesuré contre SRS 2.4.1.0 : un `FULL_UPDATE` sur un GUID déjà connu ne change pas ses radios.
   Pour un nouveau réglage, la passerelle retire le client virtuel puis le redéclare, 0,5 s après le dernier `tune`, jamais pendant une émission.
 - Chaque redéclaration est diffusée à tous les pilotes du serveur (le client disparaît puis revient dans leur liste).
-  Elle a donc lieu au plus une fois toutes les 5 s par session (`REDECLARE_MIN_S`) : les `tune` faits entre-temps sont regroupés, et la redéclaration suivante porte le dernier réglage.
+  Le premier réglage d'une session part aussitôt, 0,5 s après le `tune` : les pilotes voient les fréquences dès la connexion, et dès la reconnexion après 4408.
+  Les suivants ont lieu au plus une fois toutes les 5 s par session (`REDECLARE_MIN_S`) : les `tune` faits entre-temps sont regroupés, et la redéclaration suivante porte le dernier réglage.
   Le navigateur reçoit `tuned` tout de suite et entend ses nouvelles fréquences tout de suite ; seuls les pilotes voient le changement jusqu'à 5 s plus tard.
   Choix fait plutôt qu'un plafond de `tune` par minute : aucun réglage n'est refusé, et la liste des pilotes ne peut pas clignoter plus vite.
 - Les pilotes le voient dans la liste des clients, sous « WEB <pseudo> », dans la coalition choisie.
@@ -487,7 +488,8 @@ Trames binaires (petit-boutiste) :
 
 Le droit radio n'est vérifié qu'à la délivrance du ticket ; le site ferme la session lui-même seulement au bannissement.
 Pour qu'un droit retiré autrement (rôle enlevé, compte désactivé) finisse par s'appliquer, une session dure au plus `max_session_s` (2 h).
-À l'échéance, plus aucune émission ne commence (`tx_denied`, raison `expired`) ; la passerelle laisse finir l'émission en cours, `max_tx_s` + 0,3 s au plus, puis ferme avec le code 4408 dans tous les cas.
+À l'échéance, plus aucune émission ne commence (`tx_denied`, raison `expired`) ; la passerelle laisse finir l'émission acceptée en cours, `max_tx_s` + 0,3 s au plus, puis ferme avec le code 4408 dans tous les cas.
+Elle n'attend pas une émission refusée : le navigateur qui parle après l'échéance est fermé aussitôt.
 Le composant du site redemande alors un ticket et se reconnecte tout seul, avec les mêmes radios ; un refus du site s'affiche comme à la connexion.
 
 ### Limites connues

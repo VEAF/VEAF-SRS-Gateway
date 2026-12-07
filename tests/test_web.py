@@ -462,21 +462,27 @@ async def test_kick_revokes_pending_tickets(hub):
 
 
 async def test_redeclarations_grouped_and_spaced(hub):
-    """Des réglages rapprochés font une seule redéclaration, au plus une par `redeclare_min_s`."""
+    """Le premier réglage part aussitôt ; ensuite, au plus une redéclaration par `redeclare_min_s`."""
     h, _, srs = hub
-    h.redeclare_min_s = 0.4
+    h.redeclare_min_s = 0.6
     session, _ = await open_session(h, srs.port, radios=None)
     await srs.wait_for(lambda: srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE))
-    for freq in (251.0, 124.0, 30.0):
+
+    def full():
+        return srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE)
+
+    # Premier réglage : les pilotes voient les fréquences sans attendre (connexion, reconnexion 4408).
+    await session.on_text(json.dumps({"type": "tune", "radios": [{"freq_mhz": 251.0}]}))
+    await srs.wait_for(lambda: len(full()) == 2, limit_s=0.3)
+    for freq in (124.0, 30.0):
         await session.on_text(json.dumps({"type": "tune", "radios": [{"freq_mhz": freq}]}))
         await asyncio.sleep(0.05)
-    await asyncio.sleep(0.15)
-    assert len(srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE)) == 1  # pas avant 0,4 s après la déclaration
-    await srs.wait_for(lambda: len(srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE)) == 2)
-    await asyncio.sleep(0.6)
-    full = srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE)
-    assert len(full) == 2 and len(srs.of_type(MsgType.GATEWAY_CLIENT_DISCONNECT)) == 1
-    assert full[-1]["Client"]["RadioInfo"]["radios"][1]["freq"] == 30e6  # le dernier réglage
+    await asyncio.sleep(0.2)
+    assert len(full()) == 2  # pas avant 0,6 s après la précédente
+    await srs.wait_for(lambda: len(full()) == 3, limit_s=1.0)
+    await asyncio.sleep(0.8)
+    assert len(full()) == 3 and len(srs.of_type(MsgType.GATEWAY_CLIENT_DISCONNECT)) == 2
+    assert full()[-1]["Client"]["RadioInfo"]["radios"][1]["freq"] == 30e6  # le dernier réglage
 
 
 class GoneSocket(FakeSocket):
@@ -516,6 +522,22 @@ def test_ticket_masked_in_uvicorn_logs():
     )  # fmt: skip
     assert TicketFilter().filter(record) is True
     assert record.getMessage() == '127.0.0.1:5000 - "WebSocket /web/ws?ticket=***&x=1" [accepted]'
+
+
+def test_ticket_masked_in_uvicorn_access_log():
+    """Requête HTTP sans upgrade : le formateur de `uvicorn.access` déballe les arguments (un tuple)."""
+    import logging
+
+    from uvicorn.logging import AccessFormatter
+
+    record = logging.LogRecord(
+        "uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:5000", "GET", "/web/ws?ticket=abcDEF_123-xyz", "1.1", 404), None,
+    )  # fmt: skip
+    assert TicketFilter().filter(record) is True
+    formatter = AccessFormatter('%(client_addr)s - "%(request_line)s" %(status_code)s', use_colors=False)
+    line = formatter.format(record)
+    assert line == '127.0.0.1:5000 - "GET /web/ws?ticket=*** HTTP/1.1" 404 Not Found'
 
 
 async def test_session_expires_after_max_session_s(fake_srs):
@@ -599,6 +621,39 @@ async def test_expired_session_closes_even_while_frames_keep_coming(fake_srs):
         assert sock.closed is not None and sock.closed[0] == 4408
         assert session.expired
         assert session._deny_reason(0, 10, 0.0) == "expired"
+    finally:
+        await h.close()
+        await rx.close()
+
+
+async def test_expired_session_does_not_wait_for_a_denied_transmission(fake_srs):
+    """À l'échéance, une émission refusée en cours (radio non réglée) n'est pas attendue."""
+    fake_srs.directory = []
+    rx = ServerReceiver(fake_srs.port, fake_srs.host, "VEAF Écoute", timing=FAST)
+    rx.start()
+    await rx.conn.wait_connected(2)
+    h = WebHub(WebConfig(max_session_s=0.3, max_tx_s=60), {fake_srs.port: rx})
+    try:
+        session, sock = await open_session(h, fake_srs.port)
+        never = asyncio.Event()
+
+        async def receive() -> dict:
+            await never.wait()
+            return {"type": "websocket.disconnect"}
+
+        async def talk_on_untuned_radio():
+            while True:
+                await session.on_bytes(UP_HEADER.pack(FRAME_VOICE, 5) + b"web")
+                await asyncio.sleep(0.04)
+
+        talker = asyncio.create_task(talk_on_untuned_radio())
+        try:
+            async with asyncio.timeout(2):  # bien avant max_tx_s
+                await run_session(h, session, receive)
+        finally:
+            talker.cancel()
+        assert sock.closed is not None and sock.closed[0] == 4408
+        assert sock.of("tx_denied")[-1]["reason"] == "not_tuned"
     finally:
         await h.close()
         await rx.close()

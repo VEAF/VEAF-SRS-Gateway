@@ -78,14 +78,22 @@ DISCONNECTED = (WebSocketDisconnect, WebSocketDisconnected, OSError)
 _TICKET_IN_URL = re.compile(r"(ticket=)[^&\s\"']+")
 
 
+def _mask(value: object) -> object:
+    return _TICKET_IN_URL.sub(r"\1***", value) if isinstance(value, str) else value
+
+
 class TicketFilter(logging.Filter):
-    """Masque le ticket des URL dans les journaux d'uvicorn (« "WebSocket /web/ws?ticket=…" [accepted] »)."""
+    """Masque le ticket des URL dans les journaux d'uvicorn (« "WebSocket /web/ws?ticket=…" [accepted] »).
+
+    Les arguments restent un tuple : le formateur de `uvicorn.access` les déballe un par un.
+    """
 
     def filter(self, record: logging.LogRecord) -> bool:
-        message = record.getMessage()
-        if "ticket=" in message:
-            record.msg = _TICKET_IN_URL.sub(r"\1***", message)
-            record.args = None
+        record.msg = _mask(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(_mask(a) for a in record.args)
+        elif isinstance(record.args, dict):
+            record.args = {k: _mask(v) for k, v in record.args.items()}
         return True
 
 
@@ -266,8 +274,8 @@ class WebSession:
         return st
 
     async def start(self) -> None:
+        # Déclaration sans radio : elle n'arme pas l'espacement, le premier réglage part aussitôt.
         await self.receiver.declare_virtual(self.state())
-        self._declared_at = self._clock()
         await self.send_json(
             {
                 "type": "hello",
@@ -719,7 +727,7 @@ async def run_session(
         # Attente bornée : des trames envoyées sans arrêt ne prolongent pas la session.
         grace = hub.config.max_tx_s + TX_GAP_S
         waited = 0.0
-        while session._tx is not None and waited < grace:
+        while session._tx is not None and session._tx.denied is None and waited < grace:
             await asyncio.sleep(0.2)
             waited += 0.2
         log.info("Client web %s : durée maximale de session atteinte", session.callsign)

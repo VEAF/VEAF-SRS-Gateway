@@ -189,11 +189,14 @@ async def wait_idle(gateway, port):
 
 
 def contiguous(numbers: list[int]) -> bool:
-    return numbers == list(range(numbers[0], numbers[0] + len(numbers)))
+    """Sans trou ni doublon. L'ordre n'est pas vérifié : SRS relaie en UDP et peut inverser deux paquets
+    voisins (vu sur `main` : 33 reçu avant 32) ; les clients SRS les remettent dans l'ordre."""
+    ordered = sorted(numbers)
+    return ordered == list(range(ordered[0], ordered[0] + len(ordered)))
 
 
 def missing(numbers: list[int]) -> list[int]:
-    return sorted(set(range(numbers[0], numbers[-1] + 1)) - set(numbers))
+    return sorted(set(range(min(numbers), max(numbers) + 1)) - set(numbers))
 
 
 H = {"X-API-Key": KEY}
