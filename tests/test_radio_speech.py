@@ -40,12 +40,12 @@ def readable_spelling(request, monkeypatch):
 def test_five_is_given_to_piper_in_phonemes():
     assert FIVE == "[[ sˌɛ̃kk ]]"
     assert digits("5") == FIVE
-    assert say("piste 05") == f"piste zéro {FIVE}"
+    assert say("cap 05") == f"cap zéro {FIVE}"
     assert say("Contactez sur 251.500") == f"Contactez sur deux {FIVE} unité décimale {FIVE}"
     # Ponctuation après le bloc : dedans, sinon Piper la perd et colle le mot suivant
-    assert say("piste 05, QNH 1015") == f"piste zéro [[ sˌɛ̃kk, ]] Q-N-H unité zéro unité {FIVE}"
-    assert say("piste 05.") == "piste zéro [[ sˌɛ̃kk. ]]"
-    assert say("piste 05 ; QNH") == "piste zéro [[ sˌɛ̃kk; ]] Q-N-H"
+    assert say("cap 05, QNH 1015") == f"cap zéro [[ sˌɛ̃kk, ]] Q-N-H unité zéro unité {FIVE}"
+    assert say("cap 05.") == "cap zéro [[ sˌɛ̃kk. ]]"
+    assert say("cap 05 ; QNH") == "cap zéro [[ sˌɛ̃kk; ]] Q-N-H"
     assert rule.segments("N30°35.5 E032°45.5, au sol", FR)[-1] == "au sol"
     assert all(
         FIVE in s or "[[" not in s for s in rule.segments("N30°35.5 E032°45.5", FR) if isinstance(s, str)
@@ -113,11 +113,26 @@ def test_flight_level(number, said):
 
 @pytest.mark.parametrize(
     ("text", "said"),
-    [  # un numéro se dit chiffre par chiffre (manuel §1-E : cap, piste, QNH, transpondeur, radiale)
+    [
+        ("piste 13", "piste treize"),
+        ("piste 05", "piste cinq"),
+        ("piste 31", "piste trente et un"),
+        ("piste 09L", "piste neuf L"),
+        ("piste 27R, vent calme", "piste vingt-sept R, vent calme"),
+        ("runway 26", "runway vingt-six"),
+        ("piste 27 et 09", "piste vingt-sept et zéro neuf"),  # seul le nombre qui suit « piste »
+    ],
+)
+def test_runway_said_in_words(text, said):
+    """Décision de David (2026-12-07), contraire au manuel §1-E : « piste 13 » se dit « piste treize »."""
+    assert say(text) == said
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # un numéro se dit chiffre par chiffre (manuel §1-E : cap, QNH, transpondeur, radiale)
         ("cap 100", "cap unité zéro zéro"),
         ("Cap 180", "Cap unité huit zéro"),
-        ("piste 05", "piste zéro cinq"),
-        ("piste 31", "piste trois unité"),
         ("QNH 1022", "Q-N-H unité zéro deux deux"),
         ("QNH 1000", "Q-N-H unité zéro zéro zéro"),
         ("transpondeur 2400", "transpondeur deux quatre zéro zéro"),
@@ -721,7 +736,7 @@ def test_caller_cannot_inject_phonemes():
         )
     assert say("Cible [[ k ]] au sol") == "Cible k au sol"
     assert rule.apply("a [[[ b ]]] c", EN) == "a  [ b  ] c"
-    assert say("piste [[5]]") == "piste cinq"  # le 5 reste dit par la règle (cinq lisible : fixture)
+    assert say("cap [[5]]") == "cap cinq"  # le 5 reste dit par la règle (cinq lisible : fixture)
 
 
 @pytest.mark.parametrize(

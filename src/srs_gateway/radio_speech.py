@@ -118,12 +118,10 @@ _SIGLE_LEXICON = {
 }
 DEFAULT_LEXICON = {"JTAC": "jitac", **_SIGLE_LEXICON, **_ELISIONS}
 
-# Mot avant le nombre qui en fait un numéro (décision de David ; manuel §1-E pour piste et radiale).
+# Mot avant le nombre qui en fait un numéro (décision de David ; manuel §1-E pour la radiale).
 _NUMBER_BEFORE = {
     "cap",
     "heading",
-    "piste",
-    "runway",
     "qnh",
     "qfe",
     "transpondeur",
@@ -132,6 +130,9 @@ _NUMBER_BEFORE = {
     "radiale",
     "radial",
 }
+# Piste : le nombre en mots, zéro de tête ôté, suffixe gardé (« piste 09L » → « piste neuf L »). Décision
+# de David du 2026-12-07, contraire au manuel §1-E qui dit la piste chiffre par chiffre.
+_RUNWAY = {"piste", "runway"}
 # Niveau de vol : chiffre par chiffre, sauf les multiples de cent (manuel §1-E : « niveau 100 : cent »,
 # « niveau 180 : unité huit zéro »).
 _FLIGHT_LEVEL = {"niveau", "fl"}
@@ -646,6 +647,8 @@ class RadioSpeech:
         )
         if glued_before.lower() in _FLIGHT_LEVEL or (not glued_before and before in _FLIGHT_LEVEL):
             return flight_level(number)
+        if not glued_before and not hyphen and before in _RUNWAY:
+            return cardinal(int(number))  # la lettre collée (L, R, C) reste, dite par son nom
         if glued_before or hyphen or (number.startswith("0") and len(number) > 1):
             return digits(number)  # code (F16, 37T, Enfield 1-1) ou zéro de tête
         if glued_after:
