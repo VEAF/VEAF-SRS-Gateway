@@ -757,6 +757,13 @@ La passerelle tourne sur un seul cœur (une boucle asyncio) : vers 600 à 800 co
 Sur le i9-9900K de docker2, plus lent cœur pour cœur, compter un peu plus (estimation, non mesurée).
 Limite livrée : 20 sessions au total, 10 par serveur (`[web]`), soit moins de 10 % d'un cœur dans le cas pessimiste ; à relever après une mesure sur docker2.
 
+### Instabilités connues du test d'intégration SRS (2026-12-07)
+
+`test_integration_srs` perd parfois un paquet voix : 89 reçus sur 90 envoyés, via le vrai serveur SRS en local, sur cette PR comme sur `main`.
+Lors de dix passages de `main`, le serveur SRS du test est aussi resté une fois injoignable 10 s sur le port 5998, et les tests suivants n'ont pas pu se connecter.
+La cause des deux n'est pas trouvée.
+On les laisse de côté : à reprendre si des pertes de paquets se voient en vrai, sur un serveur VEAF.
+
 ---
 
 ## Inconnues restantes
