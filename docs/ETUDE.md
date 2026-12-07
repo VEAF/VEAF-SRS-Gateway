@@ -399,7 +399,7 @@ Dans le navigateur, avec Web Audio :
 - La passerelle vérifie la signature et la date d'expiration ; elle n'a pas besoin de la base du site.
 - Règle de départ : écoute réservée aux membres VEAF ; émission réservée à un rôle à définir (D8).
 
-Compatibilité navigateurs : encodage et décodage Opus 16 kHz en trames de 40 ms vérifiés dans Chromium 156 et Firefox 161 (spike S3, §10) ; Safari **à vérifier** avec la même page. Repli possible : le navigateur envoie du PCM et la passerelle encode.
+Compatibilité navigateurs : encodage et décodage Opus 16 kHz en trames de 40 ms vérifiés dans Chromium 156, Firefox 161 et WebKit iOS 18.7 (spike S3, §10). Repli pour un navigateur trop ancien : le navigateur envoie du PCM et la passerelle encode.
 
 ---
 
@@ -498,7 +498,7 @@ Réutilise : la réception Gateway de l'étape b et l'émission de l'étape a.
 | Qualité de transcription médiocre en FR radio | Journal peu utile | Mesure S2 sur de vrais échanges ; invite de vocabulaire ; modèle `medium` si le matériel suit |
 | Mode Gateway peu utilisé en dehors du pont DIS de SRS | Comportement mal testé | Repli sur un client normal à 10 radios pour l'écoute |
 | Données personnelles | Plainte, gêne des joueurs | Règles de conservation et d'information avant (b) |
-| WebCodecs Opus absent d'un navigateur | Client web inutilisable sur ce navigateur | Repli PCM ; mesure S3 |
+| WebCodecs Opus absent d'un navigateur | Client web inutilisable sur ce navigateur | Levé par S3 pour les trois moteurs à jour ; repli PCM pour un navigateur ancien |
 
 ---
 
@@ -574,7 +574,7 @@ Parades, de la plus efficace à la plus simple :
 3. Mettre en cache les messages répétés (ATIS, messages fixes des missions).
 4. Prendre une voix Piper « low », plus légère.
 
-### Résultat de S3 (2026-12-07, navigateurs ; Chromium et Firefox pour l'instant)
+### Résultat de S3 (2026-12-07, navigateurs : Chromium, Firefox, WebKit iOS)
 
 Page : `spikes/s3_browser/index.html`, autonome, publiée aussi en artifact privé pour les tests sur Firefox, Safari et iPhone.
 Elle lance les tests au chargement, sur un signal généré (440 Hz + 1200 Hz), puis propose un test sur une vraie voix (micro ou fichier audio).
@@ -582,18 +582,18 @@ Elle décode aussi 25 trames produites par libopus natif avec les réglages de S
 Chaque paquet est vérifié par son en-tête Opus (TOC, RFC 6716 §3.1), qui donne le mode et la durée réelle, sans croire l'API sur parole.
 Le contenu décodé est vérifié par la présence des deux tons (filtre de Goertzel).
 
-| Capacité | Chromium 156 (Windows) | Chrome | Edge | Firefox | Safari macOS | Safari iPhone |
-|---|---|---|---|---|---|---|
-| API `AudioEncoder` / `AudioDecoder` | OK | à venir | à venir | OK (161, Windows) | à venir | à venir |
-| Encodeur 16 kHz mono 40 ms VoIP (`isConfigSupported`) | OK, toutes les options reconnues | | | OK, mais `application` et `signal` ignorées | | |
-| Décodeur 16 kHz et 48 kHz | OK | | | OK | | |
-| Décodage des trames libopus natif (SILK WB 40 ms) | OK | | | OK | | |
-| Paquets de 40 ms en sortie d'encodeur | OK, SILK WB, un paquet de 40 ms | | | OK, CELT WB, deux trames de 20 ms par paquet | | |
-| Taille des trames | 39 à 151 octets, 96 en moyenne, 19 kbit/s (natif : 112 octets) | | | 304 à 319 octets, 64 kbit/s | | |
-| Débit forcé à 24 kbit/s (`bitrate: 24000`) | OK, 26 kbit/s | | | OK, 26 kbit/s, SILK et CELT mêlés | | |
-| Aller-retour encodage puis décodage | OK | | | OK | | |
-| Temps par trame | 0,26 ms à l'encodage, 0,07 ms au décodage | | | 0,16 ms et 0,20 ms | | |
-| Voix réelle | OK par fichier, 17 kbit/s | | | OK par le micro, `AudioContext` à 16 kHz direct, 58 kbit/s, écoute bonne | | |
+| Capacité | Chromium 156 (Windows) | Firefox | WebKit iOS 18.7 (app Claude) |
+|---|---|---|---|
+| API `AudioEncoder` / `AudioDecoder` | OK | OK (161, Windows) | OK |
+| Encodeur 16 kHz mono 40 ms VoIP (`isConfigSupported`) | OK, toutes les options reconnues | OK, mais `application` et `signal` ignorées | OK, mais `application` et `signal` ignorées ; sort quand même du SILK |
+| Décodeur 16 kHz et 48 kHz | OK | OK | OK |
+| Décodage des trames libopus natif (SILK WB 40 ms) | OK | OK | OK |
+| Paquets de 40 ms en sortie d'encodeur | OK, SILK WB, un paquet de 40 ms | OK, CELT WB, deux trames de 20 ms par paquet | OK, SILK WB, un paquet de 40 ms |
+| Taille des trames | 39 à 151 octets, 96 en moyenne, 19 kbit/s (natif : 112 octets) | 304 à 319 octets, 64 kbit/s | 63 à 211 octets, 134 en moyenne, 27 kbit/s |
+| Débit forcé à 24 kbit/s (`bitrate: 24000`) | OK, 26 kbit/s | OK, 26 kbit/s, SILK et CELT mêlés | OK, 21,5 kbit/s, SILK |
+| Aller-retour encodage puis décodage | OK | OK | OK, sortie au taux demandé (16 kHz) |
+| Temps par trame | 0,26 ms à l'encodage, 0,07 ms au décodage | 0,16 ms et 0,20 ms | 0,31 ms et 0,06 ms |
+| Voix réelle | OK par fichier, 17 kbit/s | OK par le micro, `AudioContext` à 16 kHz direct, 58 kbit/s, écoute bonne | non testée (optionnel) |
 
 Constats utiles pour l'étape (c) :
 
@@ -610,7 +610,13 @@ Constats utiles pour l'étape (c) :
    Le client web doit donc fixer `bitrate: 24000` : Firefox le respecte (26 kbit/s mesurés) et repasse alors en partie en SILK, comme Chromium.
 6. Dans Firefox, un `AudioContext` à 16 kHz accepte directement la source micro : pas de rééchantillonnage à écrire.
 
-Verdicts de Chrome, Edge, Safari macOS et Safari iPhone : à venir, recopiés par David depuis le bloc « à copier » de la page.
+7. Sur iOS, tous les navigateurs (Safari, Firefox, Chrome) tournent sur WebKit, imposé par Apple ; la page privée ne s'ouvre que dans l'app Claude, qui l'affiche aussi avec WebKit.
+   Le test iPhone a donc été fait dans l'app Claude (iOS 18.7) : il vaut pour Safari iOS, à la réserve près qu'une vue web d'app peut masquer quelques API (non constaté ici).
+   WebKit ignore lui aussi `application`, mais sort du SILK de lui-même ; il rend l'audio décodé au taux demandé (16 kHz), là où Chromium et Firefox rendent du 48 kHz.
+
+Chrome et Edge partagent le moteur de Chromium et n'ont pas été testés à part ; Safari macOS non testé.
+Verdict : **Opus 16 kHz en trames de 40 ms passe dans les trois moteurs**, en montée et en descente ; le repli PCM n'est pas nécessaire pour les navigateurs à jour.
+Règles pour l'étape (c) : fixer `bitrate: 24000`, lire `AudioData.sampleRate` à chaque sortie du décodeur.
 
 #### Repli si Opus manque dans un navigateur
 
@@ -662,7 +668,7 @@ Résultat du test d'intégration contre un serveur SRS 2.4.1.0 local (sécurité
 
 1. Pas de GPU (David, 2026-12-07). Le CPU virtuel de docker2 est en `kvm64`, sans SSE4 ni AVX (mesure S1 bis) ; changer ce type dépend de l'hyperviseur. Les vCPU des VM sont probablement partagés sur l'hyperviseur (David, 2026-12-07, à confirmer) : une charge lourde sur docker2 prend alors du CPU à DCS.
 2. Le temps et la qualité réels de la STT en français radio (S2).
-3. La prise en charge d'Opus par WebCodecs dans Firefox et Safari (S3).
+3. ~~La prise en charge d'Opus par WebCodecs dans Firefox et Safari (S3).~~ Levée le 2026-12-07 : OK dans Chromium, Firefox et WebKit iOS (§10) ; Safari macOS non testé, même moteur qu'iOS.
 4. La première release SRS qui contient les clients virtuels du mode Gateway (déduite des dates : 2.3.4.0).
 5. Le comportement des clients SRS des pilotes face à un client `Gateway` (affichage, éventuels effets de bord), non testé.
 6. Le temps CPU réel de Piper par message sur docker2 (estimation : une fraction de seconde par phrase ; à mesurer).
