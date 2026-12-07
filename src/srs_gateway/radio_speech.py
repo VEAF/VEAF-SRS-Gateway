@@ -100,6 +100,8 @@ DEFAULT_SPELLED = ("VEAF", "ILS", "ONU", "VOR", "INS", "AIM")
 # Sigles dits autrement qu'à la lecture, corrigés à l'écoute du corpus par David (2026-12-07, WAV 113 à 118).
 # FAC et HARM : la voix affaiblit leur consonne finale, pourtant bien dans les phonèmes (« fa », « ahreuh ») ;
 # elle est doublée, comme le k de `FIVE`. AAA : la virgule sépare « triple » du « A » (sinon « tripla »).
+# AWACS : la voix avalait le w (« ahacs ») ; un u accentué en fait trois syllabes, « a-ou-akss » (WAV 124,
+# deuxième écoute du 2026-12-07 ; variantes 119 à 123).
 _SIGLE_LEXICON = {
     "AAA": "triple, A",
     "MANPADS": "manpad",
@@ -109,6 +111,7 @@ _SIGLE_LEXICON = {
     "CSAR": "sizar",
     "FAC": "[[ fˈakk ]]",
     "HARM": "[[ ˈaʁmm ]]",
+    "AWACS": "[[ ˈaˈuˈaks ]]",
 }
 DEFAULT_LEXICON = {"JTAC": "jitac", **_SIGLE_LEXICON, **_ELISIONS}
 
@@ -477,7 +480,7 @@ def spell(sigle: str) -> str:
 
 def said_as_word(sigle: str) -> str:
     """Un sigle dit comme un mot, S final redoublé : lu à la française, un S final est muet (« CAS » :
-    `sˈa`, « ATIS » : `atˈi`) ; « CASS » donne `kˈas`, « ATISS » `atˈis`, « AWACSS » `awˈaks`."""
+    `sˈa`, « ATIS » : `atˈi`) ; « CASS » donne `kˈas`, « ATISS » `atˈis`."""
     return f"{sigle}S" if sigle.endswith("S") else sigle
 
 

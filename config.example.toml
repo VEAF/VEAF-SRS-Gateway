@@ -114,6 +114,7 @@ SAR = "sizar"
 CSAR = "sizar"
 FAC = "[[ fˈakk ]]"     # en phonèmes, consonne finale doublée : la voix l'affaiblit (« fa »)
 HARM = "[[ ˈaʁmm ]]"    # idem (« ahreuh »)
+AWACS = "[[ ˈaˈuˈaks ]]"  # « a-ou-akss » : la voix avalait le w (« ahacs »)
 "p'tit" = "ptit"        # sinon Piper dit « pitit », et épelle « pt'it » (« pé té i »)
 "p'tits" = "ptits"
 "pt'it" = "ptit"

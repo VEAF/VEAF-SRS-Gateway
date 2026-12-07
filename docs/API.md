@@ -181,11 +181,12 @@ Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), 
 | `F16`, `Enfield 1-1`, `Enfield 11` | « F unité six », « Enfield unité unité » : un code ou un indicatif | règle des nombres |
 | `3 bandits`, `1 cible` | « trois bandits », « une cible » : suivi d'un mot, on compte quelque chose | règle des nombres |
 | `VHF`, `UHF`, `QNH`, `GBU`, `IFF`, `RTB` | épelés, chaque lettre par son nom, donné à Piper en phonèmes (graphie plus bas) : un sigle qui ne se prononce pas (critère plus bas) | manuel §1-C2 et §1-D ; usage français, décision de David (2026-12-07) |
-| `SAM`, `SEAD`, `NOTAM`, `OTAN`, `AWACS`, `ATIS`, `CAS` | comme un mot : un sigle qui se prononce (critère plus bas). Un S final est redoublé (`CASS`, `ATISS`, `AWACSS`) : lu à la française, il serait muet (« sa », « ati », « awak ») | usage français, décision de David (2026-12-07) |
+| `SAM`, `SEAD`, `NOTAM`, `OTAN`, `ATIS`, `CAS` | comme un mot : un sigle qui se prononce (critère plus bas). Un S final est redoublé (`CASS`, `ATISS`) : lu à la française, il serait muet (« sa », « ati ») | usage français, décision de David (2026-12-07) |
 | `VEAF`, `ILS`, `ONU`, `VOR`, `INS`, `AIM` | épelés, bien qu'ils se prononcent selon le critère : l'usage les épelle | liste `speech.spelled` ; `AIM` ajouté à l'écoute de David (2026-12-07) |
 | `OK` ; `BREAK`, `STOP`, `PAN`, `ROGER`, `BRA`, `BOGEY`… | toujours comme un mot, quoi que dise le critère : mots de procédure radio et de brevity | liste `speech.words` |
 | `AAA`, `MANPADS`, `JDAM`, `HUD`, `SAR`, `CSAR` | « triple, A » (la virgule sépare le A, sinon « tripla »), « manpad », « jidam », « heud », « sizar », « sizar » | lexique par défaut ; corrections de David à l'écoute du corpus (2026-12-07) |
 | `FAC`, `HARM` | `[[ fˈakk ]]`, `[[ ˈaʁmm ]]` : en phonèmes, consonne finale doublée. Les phonèmes d'espeak étaient justes, mais la voix affaiblissait la consonne (« fa », « ahreuh ») ; même remède que pour le k de « cinq » | lexique par défaut ; écoute de David (2026-12-07) |
+| `AWACS` | `[[ ˈaˈuˈaks ]]`, « a-ou-akss » : la voix avalait le w de `awˈaks` (« ahacs ») ; un u accentué le remplace | lexique par défaut ; WAV 124, choisi parmi 119 à 124 (2026-12-07) |
 | `JTAC` | « jitac » (sinon Piper dit « jeutac ») | lexique par défaut, choisi à l'oreille par David |
 | `p'tit`, `p'tits`, `pt'it`, `pt'its` (apostrophe droite ou typographique) | écrits « ptit », « ptits » pour Piper, qui les dit « pti » ; sinon il dit « pitit » ou épelle « pé té i » | lexique par défaut (2026-12-07) |
 

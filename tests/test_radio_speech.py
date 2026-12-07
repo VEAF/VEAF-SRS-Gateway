@@ -477,7 +477,8 @@ def test_spell_in_a_sentence_keeps_its_punctuation():
         ("L’ILS est coupé", "[[ lˈiˈɛlˈɛs ]] est coupé"),
         ("pas d'IFF", "pas [[ dˈiˈɛfˈɛf ]]"),
         ("qu'UHF", "[[ kˈyˈaʃˈɛf ]]"),
-        ("le FAC, l'AWACS", "le [[ fˈakk, ]] l'AWACSS"),  # un sigle dit comme un mot reste du texte
+        ("le FAC, l'AWACS", "le [[ fˈakk, ]] [[ lˈaˈuˈaks ]]"),  # bloc du lexique aussi
+        ("l'ATIS", "l'ATISS"),  # un sigle dit comme un mot reste du texte
         ("aujourd'hui UHF", "aujourd'hui [[ ˈyˈaʃˈɛf ]]"),  # pas d'apostrophe collée au bloc
     ],
 )
@@ -512,7 +513,7 @@ def test_word_lists_are_configurable():
 
 @pytest.mark.parametrize(
     ("text", "said"),
-    [("CAS", "CASS"), ("ATIS", "ATISS"), ("AWACS", "AWACSS"), ("SAM", "SAM"), ("NOTAM", "NOTAM")],
+    [("CAS", "CASS"), ("ATIS", "ATISS"), ("SAM", "SAM"), ("NOTAM", "NOTAM")],
 )
 def test_final_s_of_a_word_is_doubled(text, said):
     """Lu à la française, un S final est muet : « CAS » serait « sa ». Vaut aussi pour la liste `words`."""
@@ -527,11 +528,12 @@ SIGLES = {
     "CAS": "CASS", "BDA": "B-D-A", "IFF": "I-F-F", "RWR": "R-W-R", "ECM": "E-C-M", "HARM": "[[ ˈaʁmm ]]",
     "JDAM": "jidam", "GBU": "G-B-U", "AGM": "A-G-M", "AIM": "A-I-M", "AMRAAM": "AMRAAM", "ATIS": "ATISS",
     "ILS": "I-L-S", "TACAN": "TACAN", "VOR": "V-O-R", "NDB": "N-D-B", "DME": "D-M-E", "QNH": "Q-N-H",
-    "QFE": "Q-F-E", "UHF": "U-H-F", "VHF": "V-H-F", "NOTAM": "NOTAM", "AWACS": "AWACSS", "JTAC": "jitac",
-    "FAC": "[[ fˈakk ]]", "IP": "I-P", "CP": "C-P", "RTB": "R-T-B", "BVR": "B-V-R", "WVR": "W-V-R",
-    "EWR": "E-W-R", "SA": "S-A", "IR": "I-R", "NVG": "N-V-G", "HUD": "heud", "MFD": "M-F-D", "INS": "I-N-S",
-    "GPS": "G-P-S", "RADAR": "RADAR", "LASER": "LASER", "OTAN": "OTAN", "ONU": "O-N-U", "VEAF": "V-E-A-F",
-    "ATC": "A-T-C", "SAR": "sizar", "CSAR": "sizar", "AGL": "A-G-L", "MSL": "M-S-L", "OK": "OK",
+    "QFE": "Q-F-E", "UHF": "U-H-F", "VHF": "V-H-F", "NOTAM": "NOTAM", "AWACS": "[[ ˈaˈuˈaks ]]",
+    "JTAC": "jitac", "FAC": "[[ fˈakk ]]", "IP": "I-P", "CP": "C-P", "RTB": "R-T-B", "BVR": "B-V-R",
+    "WVR": "W-V-R", "EWR": "E-W-R", "SA": "S-A", "IR": "I-R", "NVG": "N-V-G", "HUD": "heud", "MFD": "M-F-D",
+    "INS": "I-N-S", "GPS": "G-P-S", "RADAR": "RADAR", "LASER": "LASER", "OTAN": "OTAN", "ONU": "O-N-U",
+    "VEAF": "V-E-A-F", "ATC": "A-T-C", "SAR": "sizar", "CSAR": "sizar", "AGL": "A-G-L", "MSL": "M-S-L",
+    "OK": "OK",
 }  # fmt: skip
 
 
