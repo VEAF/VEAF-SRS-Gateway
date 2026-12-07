@@ -14,6 +14,7 @@ https://www.sia.aviation-civile.gouv.fr/pub/media/reglementation/file/p/h/phrase
 - Coordonnées : tout chiffre par chiffre, zéros de tête compris, décimales toutes dites (décision de
   David du 2026-12-07) : N30°33.345 → « Nord trois zéro degrés trois trois minutes décimale trois
   quatre cinq ».
+- Code horaire : « 11 heures » → « onze heures » (§1-E, exception à la règle des chiffres).
 - Sigles (2 à 5 majuscules) : épelés (§1-C2, §1-D), sauf ceux de la liste des mots.
 
 La règle ne vaut que pour les voix françaises : elle produit des mots français.
@@ -57,11 +58,13 @@ _COORD = (
 )
 _COORD_PAIR_RE = re.compile(_COORD + r"[\s,;/]+" + _COORD)
 _COORD_RE = re.compile(_COORD)
-_DEGREES_RE = re.compile(r"(\d)\s?°\s?C?\b|(\d)\s?°")
+_DEGREES_RE = re.compile(r"(\d)\s?°(?:\s?C\b)?")
 _MINUS_RE = re.compile(r"(?<![\w-])-(?=\d)")
 _HYPHEN_RE = re.compile(r"(?<=\w)-(?=\d)|(?<=\d)-(?=\w)")  # F-16, SA-6, Enfield 1-1
 _DECIMAL_RE = re.compile(r"(?<![\d.,])(\d+)[.,](\d+)(?![\d]|[.,]\d)")
 _INTEGER_RE = re.compile(r"\d+")
+_CLOCK_RE = re.compile(r"(?<![\d.,])(1[0-2]|0?[1-9])(?=\s*heures?\b)")
+_CLOCK = ("", "une", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix", "onze", "douze")
 _WORD_BEFORE_RE = re.compile(r"([A-Za-zÀ-ÿ]+)\W*$")
 _SIGLE_RE = re.compile(r"(?<![\w.])[A-Z]{2,5}(?![\w])")
 _SPACES_RE = re.compile(r"[ \t]{2,}")
@@ -152,10 +155,11 @@ class RadioSpeech:
             text = self._lexicon_re().sub(lambda m: self.lexicon[m.group(0)], text)
         text = _COORD_PAIR_RE.sub(lambda m: f" {_coordinate(m)}, {_coordinate(m, 6)} ", text)
         text = _COORD_RE.sub(lambda m: f" {_coordinate(m)} ", text)
-        text = _DEGREES_RE.sub(lambda m: f"{m.group(1) or m.group(2)} degrés", text)
+        text = _DEGREES_RE.sub(lambda m: f"{m.group(1)} degrés", text)
         text = _MINUS_RE.sub("moins ", text)
         text = _HYPHEN_RE.sub(" ", text)
         text = _DECIMAL_RE.sub(lambda m: f" {decimal(m.group(1), m.group(2))} ", text)
+        text = _CLOCK_RE.sub(lambda m: _CLOCK[int(m.group(1))], text)
         source = text  # le mot qui précède un nombre se lit dans le texte d'avant la substitution
         text = _INTEGER_RE.sub(lambda m: f" {self._integer(m, source)} ", source)
         text = _SIGLE_RE.sub(lambda m: m.group(0) if m.group(0) in self.words else spell(m.group(0)), text)

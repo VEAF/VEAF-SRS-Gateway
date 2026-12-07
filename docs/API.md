@@ -153,6 +153,7 @@ Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), 
 | `118.000`, `118.050`, `118,1` | « unité unité huit décimale zéro », « … décimale zéro cinq », « … décimale unité » : les zéros de fin tombent, une décimale reste | manuel §1-F |
 | `N30°33.345 E032°45.444` | « Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, Est zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre » | décision de David (2026-12-07) |
 | `N41°36'12"` | « … trois six minutes unité deux secondes » | même règle |
+| `trafic 11 heures` | « onze heures » : le code horaire, de 1 à 12, se dit en mots | manuel §1-E |
 | `-15°C`, `180°` | « moins unité cinq degrés », « unité huit zéro degrés » | manuel §1-E |
 | `F-16`, `Enfield 1-1` | « F unité six », « Enfield unité unité » | règle des nombres |
 | `VEAF`, `VHF` | épelés : « V, E, A, F » | manuel §1-C2 et §1-D |

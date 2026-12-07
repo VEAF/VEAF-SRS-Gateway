@@ -144,6 +144,26 @@ def test_degrees_and_minus(text, said):
     assert say(text) == said
 
 
+def test_degrees_keep_the_space_after():
+    assert say("vent 180° Cap 090, tournez 15° à droite") == (
+        "vent unité huit zéro degrés Cap zéro neuf zéro, tournez unité cinq degrés à droite"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # manuel §1-E : code horaire
+        ("trafic 11 heures", "trafic onze heures"),
+        ("bandit à 2 heures", "bandit à deux heures"),
+        ("1 heure", "une heure"),
+        ("12h", "unité deux h"),  # « heures » pas écrit : règle des chiffres
+        ("13 heures", "unité trois heures"),  # pas une position horaire
+    ],
+)
+def test_clock_code(text, said):
+    assert say(text) == said
+
+
 def test_hyphen_between_letters_and_numbers():
     assert say("Enfield 1-1, F-16, SA-6") == "Enfield unité unité, F unité six, S.A six"
 
