@@ -136,11 +136,13 @@ _DCS_LAT = r"(?<![\w])([NS])\s?(\d{2})(\d{2})[.,](\d+)()()(?!\d)"
 _DCS_LON = r"(?<![\w])([EWO])\s?(\d{3})(\d{2})[.,](\d+)()()(?!\d)"
 _SEP = r"[\s,;/]+"
 # MGRS : zone 1 à 60, bande C à X sans I ni O, carré de 100 km (colonne A à Z, ligne A à V, sans I ni O),
-# easting et northing de même longueur (1 à 5 chiffres), séparés par une espace ou collés.
+# easting et northing de même longueur (2 à 5 chiffres), séparés par une espace ou collés.
 # « 36 S XA 79153 42692 », « 36SXA7915342692 », « 36S XA 7915 4269 ».
+# La bande est collée à la zone (« 36S »), ou isolée par des espaces des deux côtés (« 36 S XA ») : sinon
+# « 2 SAM 10 km », « 2 GBU 12 », « 1 FAC 12 » ressembleraient à une coordonnée.
 _MGRS_RE = re.compile(
-    r"(?<![\w.,])([1-9]|[1-5]\d|60)\s?([C-HJ-NP-X])\s?([A-HJ-NP-Z])([A-HJ-NP-V])\s?(\d{1,10}(?:\s\d{1,5})?)"
-    r"(?![\w]|[.,]\d)"
+    r"(?<![\w.,])([1-9]|[1-5]\d|60)(?:([C-HJ-NP-X])\s?|\s([C-HJ-NP-X])\s)([A-HJ-NP-Z])([A-HJ-NP-V])\s?"
+    r"(\d{2,5}\s\d{2,5}|\d{4,10})(?![\w]|[.,]\d)"
 )
 # Alphabet OTAN, écrit pour que fr_FR-siwis le dise bien (phonèmes vérifiés le 2026-12-07) : lus à la
 # française, Romeo, India, Juliett, November, Foxtrot et Uniform sortaient « romeuo », « inn » nasal,
@@ -285,7 +287,8 @@ def _coordinate(m: re.Match, offset: int = 0) -> str:
 def _mgrs(m: re.Match) -> str:
     """Une coordonnée MGRS, avec les repères de pause d'une coordonnée ; le texte tel quel si l'easting et
     le northing n'ont pas la même longueur."""
-    zone, band, column, row, numbers = m.groups()
+    zone, glued_band, spaced_band, column, row, numbers = m.groups()
+    band = glued_band or spaced_band
     parts = numbers.split()
     if len(parts) == 1:
         half, odd = divmod(len(numbers), 2)

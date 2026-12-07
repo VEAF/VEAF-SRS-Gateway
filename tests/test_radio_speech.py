@@ -316,9 +316,7 @@ MGRS_SAID = (
 )
 
 
-@pytest.mark.parametrize(
-    "text", ["36 S XA 79153 42692", "36SXA7915342692", "36S XA 79153 42692", "36 SXA 7915342692"]
-)
+@pytest.mark.parametrize("text", ["36 S XA 79153 42692", "36SXA7915342692", "36S XA 79153 42692"])
 def test_mgrs(text):
     assert marked(text) == f" / {MGRS_SAID} / "
 
@@ -334,7 +332,7 @@ def test_mgrs_in_davids_sentence():
     ("text", "said"),
     [
         ("4Q FJ 12 34", " / quatre Québec / Foxtrott · Djouliette / unité · deux / trois · quatre / "),
-        ("60X VV 1 2", " / soixante X-ray / Victor · Victor / unité / deux / "),
+        ("60X VV 12 34", " / soixante X-ray / Victor · Victor / unité · deux / trois · quatre / "),
     ],
 )
 def test_mgrs_bounds(text, said):
@@ -348,6 +346,14 @@ def test_mgrs_bounds(text, said):
         "36I XA 79153 42692",  # bande I
         "36S XW 79153 42692",  # ligne du carré au-delà de V
         "36S XA 7915 42692",  # easting et northing de longueurs différentes
+        "36S XA 1 2",  # un seul chiffre
+        "36 SXA 7915342692",  # bande ni collée à la zone, ni isolée
+        "36S XA 12",
+        "2 SAM 10 km au nord",  # bande ni collée à la zone, ni isolée
+        "2 GBU 12 sur la cible",
+        "1 FAC 12",
+        "2 CAP 10",
+        "1 KUB 12",
         "36S XA 791534269",  # nombre impair de chiffres
         "36S XA 79153426921234",  # plus de 10 chiffres
         "A36S XA 79153 42692",  # collé à une lettre
@@ -355,6 +361,18 @@ def test_mgrs_bounds(text, said):
 )
 def test_not_mgrs(text):
     assert "X-ray" not in rule.transform(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("2 SAM 10 km au nord", "deux S-A-M dix km au nord"),
+        ("2 GBU 12 sur la cible", "deux G-B-U douze sur la cible"),
+        ("1 FAC 12", "un F-A-C unité deux"),
+    ],
+)
+def test_not_mgrs_said_as_before(text, said):
+    assert say(text) == said
 
 
 def test_nato_alphabet_covers_the_alphabet():
