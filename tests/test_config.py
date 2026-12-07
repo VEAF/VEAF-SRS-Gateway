@@ -74,8 +74,26 @@ def test_example_config_is_valid(monkeypatch):
     from pathlib import Path
 
     monkeypatch.setenv(ENV_API_KEY, KEY)
-    s = load_settings(Path(__file__).parent.parent / "config.example.toml")
+    example = Path(__file__).parent.parent / "config.example.toml"
+    s = load_settings(example)
     assert [x.srs_port for x in s.servers] == [5002, 5102, 5202, 5302, 5402, 5502]
+    assert [(c.id, c.name, c.connections) for c in s.channels] == [("missions", "VEAF Missions", 3)]
+    assert s.limits.max_queue == 20
+
+
+def test_example_config_commented_channels_are_valid(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setenv(ENV_API_KEY, KEY)
+    text = (Path(__file__).parent.parent / "config.example.toml").read_text(encoding="utf-8")
+    lines = []
+    for line in text.splitlines():
+        stripped = line.removeprefix("# ")
+        if stripped.startswith(("[[channels]]", "id = ", "name = ", "connections = ")):
+            line = stripped
+        lines.append(line)
+    s = load_settings(write(tmp_path, "\n".join(lines)))
+    assert [(c.id, c.connections) for c in s.channels] == [("missions", 3), ("atc", 4), ("web", 2)]
 
 
 def test_channels(tmp_path, monkeypatch):

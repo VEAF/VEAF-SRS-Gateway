@@ -23,6 +23,7 @@ ENV PYTHONUNBUFFERED=1 \
 USER gateway
 VOLUME ["/data"]
 EXPOSE 8080
+# Le contrôle suit gateway.listen_port de la configuration montée.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s \
-    CMD python -c "import socket; socket.create_connection(('127.0.0.1', 8080), 3).close()"
+    CMD ["python", "-m", "srs_gateway.healthcheck"]
 CMD ["srs-gateway"]
