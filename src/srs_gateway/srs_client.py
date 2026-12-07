@@ -109,11 +109,10 @@ class SrsConnection:
             self._task = None
 
     async def wait_connected(self, limit_s: float) -> None:
-        timeout = limit_s
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + limit_s
         while not self.connected:
             if time.monotonic() > deadline:
-                raise NotConnected(f"{self.label} : pas connecté après {timeout} s")
+                raise NotConnected(f"{self.label} : pas connecté après {limit_s} s")
             await asyncio.sleep(0.05)
 
     async def _run(self) -> None:
