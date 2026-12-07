@@ -10,7 +10,7 @@ import re
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
@@ -22,6 +22,7 @@ from .gateway import Gateway, ServerLink
 from .protocol import Modulation, Position
 from .transmitter import Message, QueueFull
 from .tts import VoiceError
+from .web import WebError, run_session
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +69,23 @@ class MetaIn(BaseModel):
 class SayIn(MetaIn):
     text: str
     voice: str | None = None
+
+
+class TicketIn(BaseModel):
+    """Demande de ticket du site : qui est l'utilisateur, ce qu'il peut faire (`docs/API.md`, client web)."""
+
+    model_config = ConfigDict(extra="ignore")
+    user: str = Field(min_length=1, max_length=64)
+    nickname: str = Field(min_length=1, max_length=64)
+    srs_port: int = Field(gt=0, lt=65536)
+    transmit: bool = False
+    guard: bool = False
+    tx_per_minute: int = Field(default=0, ge=0, le=1000)
+
+
+class KickIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    user: str = Field(min_length=1, max_length=64)
 
 
 def _errors(e: ValidationError) -> list[dict]:
@@ -297,10 +315,70 @@ def create_app(gateway: Gateway) -> FastAPI:
                     "connections_up": sum(c.connected for c in link.connections),
                     "connections_total": len(link.connections),
                     "receiving": link.receiver.connected if link.receiver else None,
+                    "web_sessions": gateway.web.count(link.srs_port),
                 }
                 for link in gateway.links.values()
             ]
         }
+
+    web = gateway.web
+
+    def require_ticket_client(request: Request) -> str:
+        client = request.state.client
+        if client not in settings.web.ticket_clients:
+            raise HTTPException(status_code=403, detail=f"le client {client} ne peut pas demander de ticket")
+        return client
+
+    @app.post("/web/tickets", dependencies=[Depends(check_key)], status_code=201)
+    async def web_ticket(request: Request, req: TicketIn):
+        client = require_ticket_client(request)
+        try:
+            token, ticket = web.issue_ticket(
+                user=req.user,
+                nickname=req.nickname,
+                srs_port=req.srs_port,
+                transmit=req.transmit,
+                guard=req.guard,
+                tx_per_minute=req.tx_per_minute,
+                client=client,
+            )
+        except WebError as e:
+            raise HTTPException(status_code=e.status, detail=str(e)) from None
+        return {
+            "ticket": token,
+            "expires_in": int(settings.web.ticket_ttl_s),
+            "callsign": f"{settings.web.callsign_prefix}{ticket.nickname}"[: limits.max_name_chars],
+        }
+
+    @app.post("/web/kick", dependencies=[Depends(check_key)])
+    async def web_kick(request: Request, req: KickIn):
+        require_ticket_client(request)
+        return {"closed": await web.kick(req.user)}
+
+    @app.get("/web/sessions", dependencies=[Depends(check_key)])
+    async def web_sessions(srs_port: int | None = None):
+        return {
+            "sessions": [
+                s.as_dict()
+                for s in web.sessions.values()
+                if srs_port is None or s.ticket.srs_port == srs_port
+            ],
+            "max_sessions": settings.web.max_sessions,
+            "max_sessions_per_server": settings.web.max_sessions_per_server,
+        }
+
+    @app.websocket("/web/ws")
+    async def web_socket(websocket: WebSocket, ticket: str | None = None):
+        # Accepter d'abord : un refus avant l'acceptation n'arrive au navigateur que comme un 403 sans raison.
+        await websocket.accept()
+        try:
+            session = await web.open(ticket, websocket)
+        except WebError as e:
+            log.info("Client web refusé : %s", e)
+            await websocket.send_json({"type": "error", "message": str(e)})
+            await websocket.close(e.close_code, str(e)[:120])
+            return
+        await run_session(web, session, websocket.receive)
 
     @app.get("/activity", dependencies=[Depends(check_key)])
     async def activity(srs_port: int | None = None):

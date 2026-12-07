@@ -8,6 +8,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .protocol import MAX_RADIOS
 from .radio_speech import DEFAULT_LEXICON, DEFAULT_PAUSES, DEFAULT_SPELLED, DEFAULT_WORDS, Pause, RadioSpeech
 
 ENV_CONFIG = "SRS_GATEWAY_CONFIG"
@@ -21,6 +22,7 @@ _VOICE_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 _CHANNEL_ID = re.compile(r"^[a-z0-9_-]{1,32}$")
 _CLIENT_NAME = _CHANNEL_ID
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 class ConfigError(ValueError):
@@ -42,6 +44,21 @@ class ReceptionConfig:
     close_after_s: float = 0.3  # silence qui ferme une transmission
     history: int = 50  # transmissions gardées par serveur (métadonnées seulement, jamais l'audio)
     subscriber_queue: int = 50  # paquets en file par abonné (2 s de voix) ; au-delà, les plus vieux partent
+
+
+@dataclass(frozen=True)
+class WebConfig:
+    """Section [web] : le client web (étape c). Chaque utilisateur web est un client virtuel SRS."""
+
+    enabled: bool = True
+    ticket_clients: tuple[str, ...] = ("site",)  # clients de l'API qui peuvent demander un ticket
+    callsign_prefix: str = "WEB "  # indicatif vu par les pilotes : « WEB Zip »
+    max_sessions: int = 20  # utilisateurs web connectés en même temps, tous serveurs confondus
+    max_sessions_per_server: int = 10  # clients virtuels par serveur SRS
+    max_radios: int = 10  # radios par utilisateur (SRS : 10, plus l'intercom)
+    ticket_ttl_s: float = 60.0  # durée de vie d'un ticket non utilisé (usage unique)
+    max_tx_s: float = 60.0  # émission continue au-delà de laquelle la passerelle coupe
+    guard_frequencies_mhz: tuple[float, ...] = (243.0, 121.5)  # réservées aux tickets `guard`
 
 
 @dataclass(frozen=True)
@@ -91,6 +108,7 @@ class Settings:
     opus_library: str | None = None
     limits: Limits = field(default_factory=Limits)
     reception: ReceptionConfig = field(default_factory=ReceptionConfig)
+    web: WebConfig = field(default_factory=WebConfig)
     speech: RadioSpeech = field(default_factory=RadioSpeech.create)
     log_level: str = "INFO"
     warnings: tuple[str, ...] = ()  # à journaliser au démarrage, une fois la journalisation en place
@@ -236,6 +254,47 @@ def _reception(raw) -> ReceptionConfig:
     )
 
 
+def _web(raw, client_names: set[str], max_name_chars: int) -> WebConfig:
+    if not isinstance(raw, dict):
+        raise ConfigError("[web] doit être une section")
+    d = WebConfig()
+    enabled = raw.get("enabled", d.enabled)
+    if not isinstance(enabled, bool):
+        raise ConfigError("web.enabled doit valoir true ou false")
+    clients = raw.get("ticket_clients", list(d.ticket_clients))
+    if not isinstance(clients, list) or not all(isinstance(c, str) for c in clients):
+        raise ConfigError("web.ticket_clients doit être une liste de noms de clients")
+    unknown = sorted(set(clients) - client_names)
+    if enabled and unknown and clients != list(d.ticket_clients):
+        raise ConfigError(f"web.ticket_clients : client(s) inconnu(s) : {', '.join(unknown)}")
+    prefix = raw.get("callsign_prefix", d.callsign_prefix)
+    if not isinstance(prefix, str) or len(prefix) > 16 or _CONTROL_CHARS.search(prefix):
+        raise ConfigError("web.callsign_prefix : 16 caractères au plus, sans caractère de contrôle")
+    if len(prefix) >= max_name_chars:
+        raise ConfigError("web.callsign_prefix plus long que limits.max_name_chars")
+    max_radios = _positive_int(raw.get("max_radios", d.max_radios), "web.max_radios")
+    if max_radios > MAX_RADIOS - 1:
+        raise ConfigError(f"web.max_radios : {MAX_RADIOS - 1} au plus (radios SRS hors intercom)")
+    guard = raw.get("guard_frequencies_mhz", list(d.guard_frequencies_mhz))
+    if not isinstance(guard, list) or not all(
+        isinstance(f, int | float) and not isinstance(f, bool) and 0 < f < 10000 for f in guard
+    ):
+        raise ConfigError("web.guard_frequencies_mhz doit être une liste de fréquences en MHz")
+    return WebConfig(
+        enabled=enabled,
+        ticket_clients=tuple(c for c in clients if c in client_names),
+        callsign_prefix=prefix,
+        max_sessions=_positive_int(raw.get("max_sessions", d.max_sessions), "web.max_sessions"),
+        max_sessions_per_server=_positive_int(
+            raw.get("max_sessions_per_server", d.max_sessions_per_server), "web.max_sessions_per_server"
+        ),
+        max_radios=max_radios,
+        ticket_ttl_s=_positive_number(raw.get("ticket_ttl_s", d.ticket_ttl_s), "web.ticket_ttl_s"),
+        max_tx_s=_positive_number(raw.get("max_tx_s", d.max_tx_s), "web.max_tx_s"),
+        guard_frequencies_mhz=tuple(float(f) for f in guard),
+    )
+
+
 def load_settings(path: Path | None = None) -> Settings:
     """Lit la configuration. Chemin : argument, sinon `SRS_GATEWAY_CONFIG`, sinon `./config.toml`."""
     path = path or Path(os.environ.get(ENV_CONFIG) or DEFAULT_CONFIG)
@@ -317,6 +376,7 @@ def load_settings(path: Path | None = None) -> Settings:
 
     clients, warnings = _clients(raw.get("clients"), gateway, base)
     reception = _reception(raw.get("reception", {}))
+    web = _web(raw.get("web", {}), {c.name for c in clients}, limits.max_name_chars)
     return Settings(
         clients=clients,
         warnings=warnings,
@@ -334,6 +394,7 @@ def load_settings(path: Path | None = None) -> Settings:
         opus_library=raw.get("opus", {}).get("library") or None,
         limits=limits,
         reception=reception,
+        web=web,
         speech=_speech(raw.get("speech", {})),
         log_level=str(gateway.get("log_level", "INFO")).upper(),
     )

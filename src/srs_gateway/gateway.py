@@ -14,6 +14,7 @@ from .config import Settings
 from .receiver import ServerReceiver
 from .srs_client import SrsConnection, Timing
 from .transmitter import ServerTransmitter
+from .web import WebHub
 
 log = logging.getLogger(__name__)
 
@@ -91,6 +92,11 @@ class Gateway:
                     timing=timing,
                 )
             self.links[s.srs_port] = link
+        self.web = WebHub(
+            settings.web,
+            {port: link.receiver for port, link in self.links.items()},
+            settings.limits.max_name_chars,
+        )
 
     async def start(self) -> None:
         for link in self.links.values():
@@ -107,6 +113,7 @@ class Gateway:
         )
 
     async def close(self) -> None:
+        await self.web.close()
         await asyncio.gather(*(link.transmitter.close() for link in self.links.values()))
         await asyncio.gather(*(c.close() for link in self.links.values() for c in link.connections))
         await asyncio.gather(*(link.receiver.close() for link in self.links.values() if link.receiver))

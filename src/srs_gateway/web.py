@@ -1,0 +1,643 @@
+"""Client web (étape c) : tickets, une session WebSocket par utilisateur, un client virtuel SRS par session.
+
+Chaîne (`docs/ETUDE.md`, §7 ; contrat dans `docs/API.md`, « Ajout du 2026-12-07 (quinquies) ») :
+
+- le backend du site demande un ticket (`POST /web/tickets`, clé `site`) qui porte l'identité et les droits ;
+- le navigateur ouvre le WebSocket avec ce ticket, à usage unique et court ;
+- la passerelle déclare un client virtuel « WEB <pseudo> » sur la connexion d'écoute du serveur SRS ;
+- descente : les paquets Opus des fréquences réglées, tels quels, sans décodage ;
+- montée : les trames Opus de 40 ms du navigateur, mises en paquet SRS au nom du client virtuel.
+
+Ce module ne connaît pas Starlette : une session parle à un `Socket` (envoi de texte et d'octets), ce qui la
+rend testable sans serveur HTTP.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import re
+import secrets
+import struct
+import time
+from collections import OrderedDict, deque
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Protocol
+
+from .config import WebConfig
+from .protocol import (
+    UNIT_ID,
+    Modulation,
+    VoicePacket,
+    client_state,
+    freq_close_enough,
+    mhz_to_hz,
+    short_guid,
+)
+from .receiver import Heard, ServerReceiver, Subscription, SubscriptionClosed
+from .srs_client import NotConnected
+
+log = logging.getLogger(__name__)
+
+# --------------------------------------------------------------------------- format binaire
+
+FRAME_VOICE = 1
+DOWN_HEADER = struct.Struct("<BHII")  # type, masque des radios, n° d'émetteur, n° de paquet (32 bits bas)
+UP_HEADER = struct.Struct("<BB")  # type, indice de la radio
+MAX_OPUS_BYTES = 1275  # plus grand paquet Opus (RFC 6716, §3.2.1)
+
+# Fermetures du WebSocket (4000-4999 : codes libres de l'application, RFC 6455 §7.4.2)
+CLOSE_TICKET = 4401  # ticket absent, inconnu, déjà servi ou périmé
+CLOSE_FULL = 4429  # trop d'utilisateurs web
+CLOSE_UNAVAILABLE = 4503  # client web coupé, serveur inconnu ou sans réception
+CLOSE_REPLACED = 4409  # le même utilisateur a ouvert une autre session
+CLOSE_KICKED = 4410  # coupé par le site (ban radio)
+CLOSE_PROTOCOL = 4400  # message illisible
+CLOSE_SHUTDOWN = 1001
+
+TX_GAP_S = 0.3  # silence montant qui termine une émission (comme la fermeture d'une transmission)
+TX_BURST = 10  # trames d'avance tolérées au-delà de 25 par seconde (à-coups du réseau)
+DEDUP_SIZE = 512  # (GUID d'origine, n° de paquet) déjà relayés, par session
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
+_USER_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+
+
+class WebError(Exception):
+    """Refus d'un ticket ou d'une session ; `status` : code HTTP du refus de ticket."""
+
+    def __init__(self, status: int, message: str, close_code: int = CLOSE_UNAVAILABLE):
+        super().__init__(message)
+        self.status = status
+        self.close_code = close_code
+
+
+def clean_nickname(nickname: str, limit: int) -> str:
+    return _CONTROL.sub(" ", nickname).strip()[:limit].strip()
+
+
+# --------------------------------------------------------------------------- tickets
+
+
+@dataclass(frozen=True)
+class Ticket:
+    """Ce que le site affirme de l'utilisateur, pour une session sur un serveur SRS."""
+
+    user: str  # identifiant stable côté site (une session par utilisateur)
+    nickname: str
+    srs_port: int
+    transmit: bool  # droit d'émettre
+    guard: bool  # droit d'émettre sur la garde
+    tx_per_minute: int  # émissions par minute ; 0 = sans limite
+    client: str  # client de l'API qui a demandé le ticket (journaux)
+    expires_at: float  # horloge monotone
+
+
+class TicketStore:
+    """Tickets à usage unique, gardés en mémoire jusqu'à leur expiration."""
+
+    def __init__(self, ttl_s: float, max_pending: int = 1000, clock: Callable[[], float] = time.monotonic):
+        self.ttl_s = ttl_s
+        self.max_pending = max_pending
+        self._clock = clock
+        self._tickets: OrderedDict[str, Ticket] = OrderedDict()
+
+    def issue(self, **fields) -> tuple[str, Ticket]:
+        self._prune()
+        while len(self._tickets) >= self.max_pending:
+            self._tickets.popitem(last=False)  # le plus ancien part : un site trop bavard ne bloque rien
+        ticket = Ticket(expires_at=self._clock() + self.ttl_s, **fields)
+        token = secrets.token_urlsafe(32)
+        self._tickets[token] = ticket
+        return token, ticket
+
+    def consume(self, token: str | None) -> Ticket | None:
+        if not token:
+            return None
+        ticket = self._tickets.pop(token, None)
+        if ticket is None or ticket.expires_at < self._clock():
+            return None
+        return ticket
+
+    def _prune(self) -> None:
+        now = self._clock()
+        for token in [t for t, k in self._tickets.items() if k.expires_at < now]:
+            del self._tickets[token]
+
+    def __len__(self) -> int:
+        return len(self._tickets)
+
+
+# --------------------------------------------------------------------------- session
+
+
+class Socket(Protocol):
+    """Ce que la session attend du WebSocket (Starlette en vrai, un faux en test)."""
+
+    async def send_text(self, data: str) -> None: ...
+
+    async def send_bytes(self, data: bytes) -> None: ...
+
+    async def close(self, code: int = 1000, reason: str | None = None) -> None: ...
+
+
+@dataclass
+class Radio:
+    freq_hz: float
+    modulation: int
+
+    def as_dict(self) -> dict:
+        return {"freq_mhz": round(self.freq_hz / 1e6, 6), "modulation": Modulation(self.modulation).name}
+
+
+@dataclass
+class WebStats:
+    down_packets: int = 0
+    down_bytes: int = 0
+    up_packets: int = 0
+    up_dropped: int = 0  # trames montantes refusées (droit, garde, débit, durée…)
+    transmissions: int = 0
+
+
+@dataclass
+class _Tx:
+    radio: int
+    started: float
+    last: float
+    frames: int = 0
+    denied: str | None = None  # émission refusée : ses trames sont jetées jusqu'au relâchement
+
+
+class WebSession:
+    """Un utilisateur web sur un serveur SRS : son client virtuel, son abonnement, ses émissions."""
+
+    def __init__(
+        self,
+        hub: WebHub,
+        ticket: Ticket,
+        receiver: ServerReceiver,
+        socket: Socket,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self.hub = hub
+        self.ticket = ticket
+        self.receiver = receiver
+        self.socket = socket
+        self.config = hub.config
+        self._clock = clock
+        self.guid = short_guid()
+        self.callsign = f"{self.config.callsign_prefix}{ticket.nickname}"[: hub.max_name_chars]
+        self.coalition = 0
+        self.radios: list[Radio] = []
+        self.opened_at = time.time()
+        self.stats = WebStats()
+        self.subscription: Subscription = receiver.subscribe([], include_own=True)
+        self.packet_number = 1
+        self._speakers: dict[str, int] = {}  # GUID d'origine → n° d'émetteur
+        self._speaker_names: dict[int, tuple[str | None, int | None]] = {}
+        self._seen: OrderedDict[tuple[str, int], None] = OrderedDict()
+        self._tx: _Tx | None = None
+        self._tx_starts: deque[float] = deque()  # débuts d'émission de la dernière minute
+        self._tokens = float(TX_BURST)
+        self._tokens_at = clock()
+        self._declare_task: asyncio.Task | None = None
+        self._closed = False
+
+    # ------------------------------------------------------------------ cycle de vie
+
+    def state(self) -> dict:
+        """État SRS du client virtuel : ses radios réglées, sans position (entendu partout)."""
+        st = client_state(self.guid, self.callsign, self.coalition)
+        radios = st["RadioInfo"]["radios"]
+        for i, radio in enumerate(self.radios):
+            radios[i + 1].update(freq=radio.freq_hz, modulation=radio.modulation)
+        st["RadioInfo"]["unit"] = "WEB"
+        st["GatewayClient"] = True
+        return st
+
+    async def start(self) -> None:
+        await self.receiver.declare_virtual(self.state())
+        await self.send_json(
+            {
+                "type": "hello",
+                "callsign": self.callsign,
+                "srs_port": self.ticket.srs_port,
+                "transmit": self.ticket.transmit,
+                "guard": self.ticket.guard,
+                "guard_frequencies_mhz": list(self.config.guard_frequencies_mhz),
+                "max_radios": self.config.max_radios,
+                "max_tx_s": self.config.max_tx_s,
+                "tx_per_minute": self.ticket.tx_per_minute,
+                "connected": self.receiver.connected,
+            }
+        )
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self.subscription.close()
+        if self._declare_task is not None:
+            self._declare_task.cancel()
+        self._end_tx()
+        await self.receiver.remove_virtual(self.guid)
+
+    async def send_json(self, msg: dict) -> None:
+        await self.socket.send_text(json.dumps(msg, ensure_ascii=False, separators=(",", ":")))
+
+    # ------------------------------------------------------------------ descente
+
+    async def pump(self) -> None:
+        """Relaie les paquets de l'abonnement vers le navigateur, jusqu'à la fermeture."""
+        connected = self.receiver.connected
+        while True:
+            try:
+                heard = await asyncio.wait_for(self.subscription.get(), 1.0)
+            except TimeoutError:
+                heard = None
+            except SubscriptionClosed:
+                return
+            if self.receiver.connected != connected:
+                connected = self.receiver.connected
+                await self.send_json({"type": "status", "connected": connected})
+            if heard is not None:
+                await self.relay(heard)
+
+    async def relay(self, heard: Heard) -> None:
+        if heard.origin_guid == self.guid or heard.sender_guid == self.guid:
+            return  # sa propre voix
+        key = (heard.origin_guid, heard.packet_number)
+        if key in self._seen:
+            return  # même paquet retransmis par un second relais
+        self._seen[key] = None
+        if len(self._seen) > DEDUP_SIZE:
+            self._seen.popitem(last=False)
+        mask = self.radio_mask(heard)
+        if not mask:
+            return
+        speaker = self._speakers.get(heard.origin_guid)
+        if speaker is None:
+            speaker = self._speakers[heard.origin_guid] = len(self._speakers) + 1
+        if self._speaker_names.get(speaker) != (heard.sender_name, heard.coalition):
+            self._speaker_names[speaker] = (heard.sender_name, heard.coalition)
+            await self.send_json(
+                {"type": "speaker", "id": speaker, "name": heard.sender_name, "coalition": heard.coalition}
+            )
+        frame = DOWN_HEADER.pack(FRAME_VOICE, mask, speaker, heard.packet_number & 0xFFFFFFFF) + heard.opus
+        self.stats.down_packets += 1
+        self.stats.down_bytes += len(frame)
+        await self.socket.send_bytes(frame)
+
+    def radio_mask(self, heard: Heard) -> int:
+        """Radios de l'utilisateur qui entendent ce paquet : même fréquence (à 500 Hz près), même modulation,
+        en clair. Comme SRS (`IRL_RADIO_TX`), la radio qui émet n'entend rien."""
+        mask = 0
+        transmitting = self._tx.radio if self._tx is not None and self._tx.denied is None else None
+        for i, radio in enumerate(self.radios):
+            if i == transmitting:
+                continue
+            for f, m, e in zip(heard.frequencies_hz, heard.modulations, heard.encryptions, strict=True):
+                if e == 0 and m == radio.modulation and freq_close_enough(f, radio.freq_hz):
+                    mask |= 1 << i
+                    break
+        return mask
+
+    # ------------------------------------------------------------------ messages du navigateur
+
+    async def on_text(self, data: str) -> None:
+        try:
+            msg = json.loads(data)
+        except json.JSONDecodeError:
+            raise WebError(400, "message JSON illisible", CLOSE_PROTOCOL) from None
+        if not isinstance(msg, dict):
+            raise WebError(400, "message JSON illisible", CLOSE_PROTOCOL)
+        if msg.get("type") == "tune":
+            await self.tune(msg)
+        else:
+            unknown = f"type de message inconnu : {msg.get('type')!r}"
+            await self.send_json({"type": "error", "message": unknown})
+
+    async def tune(self, msg: dict) -> None:
+        radios_in = msg.get("radios")
+        coalition = msg.get("coalition", self.coalition)
+        error = None
+        radios: list[Radio] = []
+        if not isinstance(radios_in, list) or len(radios_in) > self.config.max_radios:
+            error = f"radios : une liste de {self.config.max_radios} radios au plus"
+        elif coalition not in (0, 1, 2) or isinstance(coalition, bool):
+            error = "coalition : 0, 1 ou 2"
+        else:
+            for r in radios_in:
+                freq = r.get("freq_mhz") if isinstance(r, dict) else None
+                mod = str(r.get("modulation", "AM")).upper() if isinstance(r, dict) else None
+                if (
+                    not isinstance(freq, int | float)
+                    or isinstance(freq, bool)
+                    or not 0 < freq < 10000
+                    or mod not in ("AM", "FM")
+                ):
+                    error = "radio : freq_mhz entre 0 et 10000, modulation AM ou FM"
+                    break
+                radios.append(Radio(mhz_to_hz(freq), int(Modulation[mod])))
+        if error is not None:
+            await self.send_json({"type": "error", "message": error})
+            return
+        self.radios = radios
+        self.coalition = coalition
+        self.subscription.set_frequencies(r.freq_hz for r in radios)
+        await self.send_json(
+            {"type": "tuned", "coalition": coalition, "radios": [r.as_dict() for r in radios]}
+        )
+        # Les pilotes voient les radios du client virtuel ; on attend que l'utilisateur ait fini de régler.
+        if self._declare_task is not None:
+            self._declare_task.cancel()
+        self._declare_task = asyncio.create_task(self._declare_later(self.hub.declare_delay_s))
+
+    async def _declare_later(self, delay: float) -> None:
+        await asyncio.sleep(delay)
+        # Pas pendant qu'il parle : le retrait du client virtuel coupe sa voix chez les pilotes.
+        while self._tx is not None and not self._closed:  # noqa: ASYNC110 (fin d'émission sans événement)
+            await asyncio.sleep(0.2)
+        if not self._closed:
+            await self.receiver.declare_virtual(self.state())
+
+    # ------------------------------------------------------------------ montée
+
+    async def on_bytes(self, data: bytes) -> None:
+        if len(data) <= UP_HEADER.size or data[0] != FRAME_VOICE:
+            raise WebError(400, "trame binaire illisible", CLOSE_PROTOCOL)
+        radio_index = data[1]
+        opus = data[UP_HEADER.size :]
+        now = self._clock()
+        if self._tx is not None and (now - self._tx.last > TX_GAP_S or self._tx.radio != radio_index):
+            self._end_tx()
+        if self._tx is None:
+            self._tx = _Tx(radio_index, now, now)
+            denied = self._deny_reason(radio_index, len(opus), now)
+            if denied is None:
+                self._tx_starts.append(now)
+                self.stats.transmissions += 1
+                radio = self.radios[radio_index]
+                log.info(
+                    "Émission web de %s (utilisateur %s) sur %.3f %s, serveur %d",
+                    self.callsign, self.ticket.user, radio.freq_hz / 1e6, Modulation(radio.modulation).name,
+                    self.ticket.srs_port,
+                )  # fmt: skip
+            else:
+                self._tx.denied = denied
+                await self.send_json({"type": "tx_denied", "radio": radio_index, "reason": denied})
+        tx = self._tx
+        tx.last = now
+        if tx.denied is None and now - tx.started > self.config.max_tx_s:
+            tx.denied = "too_long"
+            log.info("Émission web de %s coupée après %.0f s", self.callsign, self.config.max_tx_s)
+            await self.send_json({"type": "tx_denied", "radio": radio_index, "reason": "too_long"})
+        if tx.denied is not None or not self._take_token(now) or len(opus) > MAX_OPUS_BYTES:
+            self.stats.up_dropped += 1
+            return
+        radio = self.radios[radio_index]
+        packet = VoicePacket(
+            audio=opus,
+            frequencies=(radio.freq_hz,),
+            modulations=(radio.modulation,),
+            encryptions=(0,),
+            unit_id=UNIT_ID,
+            packet_number=self.packet_number,
+            retransmit=0,
+            origin_guid=self.guid,
+            sender_guid=self.guid,
+        )
+        self.packet_number += 1
+        try:
+            self.receiver.conn.send_packet(packet.encode())
+        except NotConnected:
+            self.stats.up_dropped += 1
+            return
+        tx.frames += 1
+        self.stats.up_packets += 1
+
+    def _deny_reason(self, radio_index: int, size: int, now: float) -> str | None:
+        if not self.ticket.transmit:
+            return "no_right"
+        if radio_index >= len(self.radios):
+            return "not_tuned"
+        if size > MAX_OPUS_BYTES:
+            return "frame_too_big"
+        freq_mhz = self.radios[radio_index].freq_hz / 1e6
+        guard = self.config.guard_frequencies_mhz
+        if not self.ticket.guard and any(abs(freq_mhz - g) <= 0.001 for g in guard):
+            return "guard"
+        if not self.receiver.connected:
+            return "not_connected"
+        limit = self.ticket.tx_per_minute
+        while self._tx_starts and now - self._tx_starts[0] > 60:
+            self._tx_starts.popleft()
+        if limit > 0 and len(self._tx_starts) >= limit:
+            return "rate"
+        return None
+
+    def _take_token(self, now: float) -> bool:
+        """25 trames par seconde, plus `TX_BURST` d'avance : un navigateur ne peut pas inonder SRS."""
+        self._tokens = min(float(TX_BURST), self._tokens + (now - self._tokens_at) * 25)
+        self._tokens_at = now
+        if self._tokens < 1:
+            return False
+        self._tokens -= 1
+        return True
+
+    def _end_tx(self) -> None:
+        tx, self._tx = self._tx, None
+        if tx is not None and tx.denied is None and tx.frames:
+            log.info(
+                "Fin d'émission web de %s : %d trames, %.1f s", self.callsign, tx.frames, tx.last - tx.started
+            )
+
+    def check_tx_end(self) -> None:
+        """Termine l'émission en cours après `TX_GAP_S` sans trame (appelé régulièrement)."""
+        if self._tx is not None and self._clock() - self._tx.last > TX_GAP_S:
+            self._end_tx()
+
+    def as_dict(self) -> dict:
+        return {
+            "user": self.ticket.user,
+            "callsign": self.callsign,
+            "srs_port": self.ticket.srs_port,
+            "client": self.ticket.client,
+            "transmit": self.ticket.transmit,
+            "coalition": self.coalition,
+            "radios": [r.as_dict() for r in self.radios],
+            "transmitting": self._tx is not None and self._tx.denied is None,
+            "opened_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.opened_at)),
+            "stats": {
+                "down_packets": self.stats.down_packets,
+                "down_bytes": self.stats.down_bytes,
+                "dropped_down": self.subscription.dropped,
+                "up_packets": self.stats.up_packets,
+                "up_dropped": self.stats.up_dropped,
+                "transmissions": self.stats.transmissions,
+            },
+        }
+
+
+# --------------------------------------------------------------------------- registre
+
+
+@dataclass
+class WebHub:
+    """Tickets et sessions web de toute la passerelle."""
+
+    config: WebConfig
+    receivers: dict[int, ServerReceiver | None]  # srs_port → réception (None : coupée)
+    max_name_chars: int = 64
+    declare_delay_s: float = 0.5
+    tickets: TicketStore = field(init=False)
+    sessions: dict[str, WebSession] = field(init=False, default_factory=dict)  # utilisateur → session
+
+    def __post_init__(self):
+        self.tickets = TicketStore(self.config.ticket_ttl_s)
+
+    def _check_server(self, srs_port: int) -> ServerReceiver:
+        if not self.config.enabled:
+            raise WebError(503, "client web coupé ([web] enabled = false)")
+        if srs_port not in self.receivers:
+            raise WebError(404, f"srs_port inconnu : {srs_port}")
+        receiver = self.receivers[srs_port]
+        if receiver is None:
+            raise WebError(503, f"réception coupée sur le serveur {srs_port} (receive = false)")
+        return receiver
+
+    def _check_room(self, user: str, srs_port: int) -> None:
+        """Places libres, sans compter la session que l'utilisateur remplacerait."""
+        others = [s for u, s in self.sessions.items() if u != user]
+        if len(others) >= self.config.max_sessions:
+            raise WebError(429, f"trop d'utilisateurs web ({self.config.max_sessions} au plus)", CLOSE_FULL)
+        if sum(s.ticket.srs_port == srs_port for s in others) >= self.config.max_sessions_per_server:
+            raise WebError(
+                429,
+                f"trop d'utilisateurs web sur ce serveur ({self.config.max_sessions_per_server} au plus)",
+                CLOSE_FULL,
+            )
+
+    def issue_ticket(
+        self,
+        *,
+        user: str,
+        nickname: str,
+        srs_port: int,
+        transmit: bool,
+        guard: bool,
+        tx_per_minute: int,
+        client: str,
+    ) -> tuple[str, Ticket]:
+        if not _USER_ID.match(user):
+            raise WebError(400, "user : 1 à 64 caractères parmi lettres, chiffres, _ . : -")
+        name = clean_nickname(nickname, self.max_name_chars - len(self.config.callsign_prefix))
+        if not name:
+            raise WebError(400, "nickname vide")
+        self._check_server(srs_port)
+        self._check_room(user, srs_port)
+        return self.tickets.issue(
+            user=user,
+            nickname=name,
+            srs_port=srs_port,
+            transmit=transmit,
+            guard=guard,
+            tx_per_minute=tx_per_minute,
+            client=client,
+        )
+
+    async def open(self, token: str | None, socket: Socket) -> WebSession:
+        """Ticket → session ouverte (client virtuel déclaré). Une session déjà ouverte du même utilisateur
+        est fermée (code 4409) : un onglet de plus remplace le précédent."""
+        ticket = self.tickets.consume(token)
+        if ticket is None:
+            raise WebError(401, "ticket absent, inconnu, déjà utilisé ou périmé", CLOSE_TICKET)
+        receiver = self._check_server(ticket.srs_port)
+        self._check_room(ticket.user, ticket.srs_port)
+        old = self.sessions.pop(ticket.user, None)
+        if old is not None:
+            await self._shut(old, CLOSE_REPLACED, "session ouverte ailleurs")
+        session = WebSession(self, ticket, receiver, socket)
+        self.sessions[ticket.user] = session
+        log.info(
+            "Client web ouvert : %s (utilisateur %s, client %s) sur le serveur %d, %s",
+            session.callsign, ticket.user, ticket.client, ticket.srs_port,
+            "écoute et émission" if ticket.transmit else "écoute seule",
+        )  # fmt: skip
+        try:
+            await session.start()
+        except BaseException:
+            await self.release(session)
+            raise
+        return session
+
+    async def release(self, session: WebSession) -> None:
+        if self.sessions.get(session.ticket.user) is session:
+            del self.sessions[session.ticket.user]
+        if not session._closed:
+            await session.close()
+            log.info(
+                "Client web fermé : %s, %d paquets reçus, %d émis",
+                session.callsign, session.stats.down_packets, session.stats.up_packets,
+            )  # fmt: skip
+
+    async def _shut(self, session: WebSession, code: int, reason: str) -> None:
+        await self.release(session)
+        with contextlib.suppress(Exception):
+            await session.socket.close(code, reason)
+
+    async def kick(self, user: str) -> int:
+        session = self.sessions.get(user)
+        if session is None:
+            return 0
+        log.info("Client web coupé par le site : %s (utilisateur %s)", session.callsign, user)
+        await self._shut(session, CLOSE_KICKED, "coupé par le site")
+        return 1
+
+    async def close(self) -> None:
+        for session in list(self.sessions.values()):
+            await self._shut(session, CLOSE_SHUTDOWN, "arrêt de la passerelle")
+
+    def count(self, srs_port: int | None = None) -> int:
+        return sum(srs_port is None or s.ticket.srs_port == srs_port for s in self.sessions.values())
+
+
+async def run_session(
+    hub: WebHub,
+    session: WebSession,
+    receive: Callable[[], Awaitable[dict]],
+) -> None:
+    """Boucle d'une session : `receive` rend les messages ASGI du WebSocket (`websocket.receive`)."""
+
+    async def reader() -> None:
+        while True:
+            msg = await receive()
+            if msg["type"] == "websocket.disconnect":
+                return
+            if msg.get("bytes") is not None:
+                await session.on_bytes(msg["bytes"])
+            elif msg.get("text") is not None:
+                await session.on_text(msg["text"])
+
+    async def tx_watch() -> None:
+        while True:
+            await asyncio.sleep(0.1)
+            session.check_tx_end()
+
+    tasks = [asyncio.create_task(t) for t in (reader(), session.pump(), tx_watch())]
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    except WebError as e:
+        with contextlib.suppress(Exception):
+            await session.send_json({"type": "error", "message": str(e)})
+            await session.socket.close(e.close_code, str(e)[:120])
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await hub.release(session)

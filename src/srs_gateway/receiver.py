@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from .protocol import FRAME_MS, Modulation, MsgType, ProtocolError, VoicePacket, freq_close_enough
-from .srs_client import SrsConnection, Timing
+from .srs_client import NotConnected, SrsConnection, Timing
 
 log = logging.getLogger(__name__)
 
@@ -221,7 +221,14 @@ class ServerReceiver:
         self.close_after_s = close_after_s
         self.queue_size = queue_size
         self.conn = SrsConnection(
-            host, srs_port, name, timing, gateway=True, on_voice=self._on_voice, on_message=self._on_message
+            host,
+            srs_port,
+            name,
+            timing,
+            gateway=True,
+            on_voice=self._on_voice,
+            on_message=self._on_message,
+            on_connected=self._redeclare_virtual,
         )
         self.label = self.conn.label
         # GUID des connexions de la passerelle : leurs paquets ne sont ni assemblés ni comptés. Ensemble
@@ -234,6 +241,10 @@ class ServerReceiver:
         self._subs: list[Subscription] = []
         self._ids = itertools.count(1)
         self._sweeper: asyncio.Task | None = None
+        # Clients virtuels (étape c) : GUID → état SRClientBase, et ceux que le serveur connaît déjà.
+        self._virtual: dict[str, dict] = {}
+        self._declared: set[str] = set()
+        self._virtual_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ cycle de vie
 
@@ -289,6 +300,53 @@ class ServerReceiver:
     @property
     def subscriptions(self) -> int:
         return len(self._subs)
+
+    # ------------------------------------------------------------------ clients virtuels (étape c)
+
+    @property
+    def virtual_clients(self) -> int:
+        return len(self._virtual)
+
+    async def declare_virtual(self, state: dict) -> None:
+        """Déclare ou met à jour un client virtuel porté par la connexion d'écoute.
+
+        SRS 2.4.1.0 (`ServerSync.HandleGatewayClientUpdate`) ne garde que la première version d'un client
+        virtuel : un `GATEWAY_CLIENT_FULL_UPDATE` sur un GUID connu rediffuse les anciennes radios. Pour
+        changer ses radios ou sa coalition, on le retire puis on le déclare à nouveau.
+        Sans connexion, l'état est gardé et part à la (re)connexion.
+        """
+        guid = state["ClientGuid"]
+        async with self._virtual_lock:
+            self._virtual[guid] = state
+            if not self.conn.connected:
+                return
+            try:
+                if guid in self._declared:
+                    await self.conn.send_message(MsgType.GATEWAY_CLIENT_DISCONNECT, _without_radios(state))
+                    self._declared.discard(guid)
+                await self.conn.send_message(MsgType.GATEWAY_CLIENT_FULL_UPDATE, state)
+                self._declared.add(guid)
+            except NotConnected:
+                pass  # la reconnexion le redéclarera
+
+    async def remove_virtual(self, guid: str) -> None:
+        async with self._virtual_lock:
+            state = self._virtual.pop(guid, None)
+            if state is None or guid not in self._declared:
+                return
+            self._declared.discard(guid)
+            with contextlib.suppress(NotConnected):
+                await self.conn.send_message(MsgType.GATEWAY_CLIENT_DISCONNECT, _without_radios(state))
+
+    async def _redeclare_virtual(self) -> None:
+        """Nouvelle session TCP : le serveur a oublié les clients virtuels de la précédente."""
+        async with self._virtual_lock:
+            self._declared.clear()
+            for guid, state in list(self._virtual.items()):
+                await self.conn.send_message(MsgType.GATEWAY_CLIENT_FULL_UPDATE, state)
+                self._declared.add(guid)
+        if self._virtual:
+            log.info("[%s] %d client(s) web redéclaré(s)", self.label, len(self._virtual))
 
     # ------------------------------------------------------------------ annuaire (TCP)
 
@@ -423,3 +481,8 @@ class ServerReceiver:
             "[%s] fin de transmission %d : %d paquets, %.1f s",
             self.label, tx.id, tx.packets, tx.ended_at - tx.started_at,
         )  # fmt: skip
+
+
+def _without_radios(state: dict) -> dict:
+    """Le client SRS retire un client virtuel par un message sans radios (`TCPClientHandler`)."""
+    return {k: v for k, v in state.items() if k != "RadioInfo"}

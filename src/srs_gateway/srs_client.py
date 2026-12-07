@@ -12,7 +12,7 @@ import contextlib
 import logging
 import random
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from .protocol import (
@@ -79,6 +79,7 @@ class SrsConnection:
         gateway: bool = False,
         on_voice: Callable[[bytes], None] | None = None,
         on_message: Callable[[dict], None] | None = None,
+        on_connected: Callable[[], Awaitable[None]] | None = None,
     ):
         self.host = host
         self.port = port
@@ -87,6 +88,9 @@ class SrsConnection:
         self.gateway = gateway
         self._on_voice = on_voice  # paquet voix reçu, brut
         self._on_message = on_message  # message TCP reçu (réponse SYNC comprise), déjà décodé
+        # Appelée à chaque connexion réussie (première ou reconnexion), une fois la voix en route : la
+        # réception y redéclare ses clients virtuels, que le serveur a oubliés avec la session précédente.
+        self._on_connected = on_connected
         self.guid = short_guid()
         self.label = f"{host}:{port}"
         self.server_version: str | None = None
@@ -212,6 +216,13 @@ class SrsConnection:
         try:
             await asyncio.wait_for(self._udp_ready.wait(), t.connect_timeout_s)
             log.info("[%s] connecté, serveur SRS %s, nom « %s »", self.label, self.server_version, self.name)
+            if self._on_connected is not None:
+                try:
+                    await self._on_connected()
+                except (OSError, NotConnected):
+                    raise
+                except Exception:  # un rappel fautif ne coupe pas la connexion
+                    log.exception("[%s] rappel de connexion en échec", self.label)
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 task.result()  # remonte l'erreur qui a fini la session
@@ -221,6 +232,10 @@ class SrsConnection:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     # ------------------------------------------------------------------ TCP
+
+    async def send_message(self, msg_type: MsgType, client: dict | None = None) -> None:
+        """Envoie un message TCP (clients virtuels de la réception). Lève `NotConnected` sans connexion."""
+        await self._send(msg_type, client)
 
     async def _send(self, msg_type: MsgType, client: dict | None = None) -> None:
         async with self._write_lock:
@@ -321,6 +336,12 @@ class SrsConnection:
                 await asyncio.sleep(t.udp_handshake_retry_s)
                 if time.monotonic() - lost_since > t.udp_timeout_s:
                     raise NotConnected("mise en route UDP impossible")
+
+    def send_packet(self, raw: bytes) -> None:
+        """Envoie un paquet voix déjà encodé, au nom de qui il veut (client virtuel). `NotConnected` sinon."""
+        if not self.connected or self._transport is None:
+            raise NotConnected(f"{self.label} : pas connecté")
+        self._transport.sendto(raw)
 
     def send_voice(self, opus_frame: bytes, frequencies_hz: list[float], modulations: list[int]) -> None:
         """Envoie une trame. Lève `NotConnected` si la connexion n'est pas prête."""
