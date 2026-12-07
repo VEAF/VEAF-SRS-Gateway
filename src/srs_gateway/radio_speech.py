@@ -177,6 +177,8 @@ _DECIMAL_RE = re.compile(r"(?<![\d.,])(\d+)[.,](\d+)(?![\d]|[.,]\d)")
 # Mi-24, Ka-50, Tu-22, Il-76, Yak-52, An-26, Be-12 (préfixes en casse mêlée, liste fermée : « Uzi-1 » n'en est
 # pas une), un tiret, un nombre. Pas un indicatif (« Enfield 1-1 » : un nombre avant le tiret).
 DESIGNATION_PREFIXES = ("MiG", "Su", "Mi", "Ka", "Tu", "Il", "Yak", "An", "Be")
+# Préfixes dits comme un mot ; les autres sont épelés : « S-U vingt-sept » (décision de David, 2026-12-07).
+DESIGNATION_WORDS = {"MiG": "Mig", "Yak": "Yak"}  # « MiG » écrit « Mig » : sinon Piper dit « mi jé »
 _DESIGNATION_RE = re.compile(rf"(?<![\w-])([A-Z]{{1,3}}|{'|'.join(DESIGNATION_PREFIXES)})-(\d+)(?!\d|[.,]\d)")
 # Nom d'une lettre majuscule dite seule. Seul, « a » est lu comme le verbe, « e » muet, « s » perdu :
 # « ah », « euh », « èss » (deuxième série d'écoute, 2026-12-07).
@@ -361,11 +363,11 @@ def _time(m: re.Match) -> str:
 
 
 def designation(m: re.Match) -> str:
-    """« A-10 » → « ah dix », « F-16 » → « èf seize », « MiG-29 » → « Mig vingt-neuf ».
+    """« A-10 » → « ah dix », « F-16 » → « èf seize », « MiG-29 » → « Mig vingt-neuf », « Su-27 » →
+    « S-U vingt-sept ».
 
     Une lettre seule se dit par son nom ; des majuscules (« SA ») restent un sigle, épelé ensuite ; un
-    préfixe en casse mêlée (`DESIGNATION_PREFIXES`) se lit comme un mot, en minuscules après la première
-    lettre (« MiG » : Piper dit « mi jé »).
+    préfixe en casse mêlée est dit comme un mot s'il est dans `DESIGNATION_WORDS` (MiG, Yak), épelé sinon.
     """
     letters, number = m.groups()
     if len(letters) == 1:
@@ -373,7 +375,7 @@ def designation(m: re.Match) -> str:
     elif letters.isupper():
         said = letters
     else:
-        said = letters[0] + letters[1:].lower()
+        said = DESIGNATION_WORDS.get(letters) or spell(letters.upper())
     return f"{said} {cardinal(int(number))}"
 
 

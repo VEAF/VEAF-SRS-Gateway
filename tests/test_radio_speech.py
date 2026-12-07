@@ -290,14 +290,16 @@ def test_hyphen_between_letters_and_numbers():
         ("F-16", "èf seize"),
         ("B-52", "bé cinquante-deux"),
         ("MiG-29", "Mig vingt-neuf"),
-        ("Su-27", "Su vingt-sept"),
+        ("Su-27", "S-U vingt-sept"),
+        ("Yak-52", "Yak cinquante-deux"),
+        ("Tu-22, An-26, Be-12", "T-U vingt-deux, A-N vingt-six, B-E douze"),
         ("SA-6", "S-A six"),
         ("AH-64", "A-H soixante-quatre"),
         ("deux F-15 en CAP", "deux èf quinze en CAP"),
         ("E-3, KC-135", "euh trois, K-C cent trente-cinq"),
         ("Enfield 1-1", "Enfield unité unité"),  # un indicatif : nombre-tiret-nombre, inchangé
         ("Uzi-1", "Uzi unité"),  # casse mêlée hors de la liste des préfixes : pas une désignation
-        ("Mi-24, Ka-50, Il-76", "Mi vingt-quatre, Ka cinquante, Il soixante-seize"),
+        ("Mi-24, Ka-50, Il-76", "M-I vingt-quatre, K-A cinquante, I-L soixante-seize"),
         ("KJ-2000", "K-J deux mille"),
         ("F16", "F unité six"),  # sans tiret : un code
         ("porte-avions", "porte-avions"),
