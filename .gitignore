@@ -1,7 +1,21 @@
 __pycache__/
-*.pyc
+*.py[cod]
 .venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+# configuration locale, clés, voix, cache : jamais dans git
+config.toml
+*.key
+api_key*
+voices/
+cache/
+spikes/.venv/
+spikes/models/
+spikes/s1_protocol/out/
 *.env
+.env
 config.local.*
 models/
-spikes/s1_protocol/out/

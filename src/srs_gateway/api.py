@@ -1,0 +1,229 @@
+"""API HTTP de la passerelle, selon le contrat figé de l'étape (a) : `docs/API.md`."""
+
+from __future__ import annotations
+
+import hmac
+import json
+import logging
+import re
+from contextlib import asynccontextmanager
+from typing import Annotated, Literal
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.security import APIKeyHeader
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from starlette.datastructures import UploadFile
+
+from .audio import AudioError, decode_file
+from .gateway import Gateway, ServerLink
+from .protocol import Modulation, Position
+from .transmitter import Message
+from .tts import VoiceError
+
+log = logging.getLogger(__name__)
+
+_JSON_OVERHEAD = 16 * 1024  # place pour le reste du JSON autour du texte
+_MULTIPART_OVERHEAD = 64 * 1024  # en-têtes multipart et champ meta autour du fichier
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+# --------------------------------------------------------------------------- Modèles
+
+
+class PositionIn(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    alt: float = 0.0
+
+
+class MetaIn(BaseModel):
+    """Champs communs à `/say` et `/play`. Les champs inconnus sont ignorés."""
+
+    model_config = ConfigDict(allow_inf_nan=False, extra="ignore")
+    srs_port: int = Field(gt=0, lt=65536)
+    frequencies: list[Annotated[float, Field(gt=0, lt=10000)]] = Field(min_length=1)
+    modulations: list[Literal["AM", "FM"]] = Field(default_factory=lambda: ["AM"], min_length=1)
+    coalition: int = Field(default=0, ge=0, le=2)
+    name: str | None = None
+    position: PositionIn | None = None
+
+    @field_validator("modulations", mode="before")
+    @classmethod
+    def _upper(cls, v):
+        return [m.strip().upper() if isinstance(m, str) else m for m in v] if isinstance(v, list) else v
+
+    @model_validator(mode="after")
+    def _lengths(self):
+        if len(self.modulations) not in (1, len(self.frequencies)):
+            raise ValueError("modulations : un élément, ou autant que de fréquences")
+        return self
+
+
+class SayIn(MetaIn):
+    text: str
+    voice: str | None = None
+
+
+def _errors(e: ValidationError) -> list[dict]:
+    # Sans l'entrée : le texte vient parfois d'un marqueur F10, on ne le renvoie pas.
+    return [{"loc": list(err["loc"]), "msg": err["msg"]} for err in e.errors(include_url=False)]
+
+
+def _clean(text: str) -> str:
+    return _CONTROL.sub(" ", text).strip()
+
+
+# --------------------------------------------------------------------------- Application
+
+
+def create_app(gateway: Gateway) -> FastAPI:
+    settings = gateway.settings
+    limits = settings.limits
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        await gateway.start()
+        try:
+            yield
+        finally:
+            await gateway.close()
+
+    app = FastAPI(title="VEAF SRS Gateway", version="0.1.0", lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.gateway = gateway
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation(_request: Request, exc: RequestValidationError):
+        return JSONResponse(status_code=400, content={"detail": jsonable(exc.errors())})
+
+    api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+    def check_key(key: Annotated[str | None, Depends(api_key_header)]) -> None:
+        if not key or not hmac.compare_digest(key.encode(), settings.api_key.encode()):
+            raise HTTPException(status_code=401, detail="clé absente ou fausse")
+
+    async def read_limited(request: Request, limit: int) -> bytes:
+        """Lit le corps sans dépasser `limit` octets ; au-delà : 413, sans tout lire."""
+        declared = request.headers.get("content-length")
+        if declared is not None:
+            try:
+                if int(declared) > limit:
+                    raise HTTPException(status_code=413, detail="requête trop grosse")
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Content-Length invalide") from None
+        chunks, size = [], 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > limit:
+                raise HTTPException(status_code=413, detail="requête trop grosse")
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    def target(meta: MetaIn) -> ServerLink:
+        if len(meta.frequencies) > limits.max_frequencies:
+            raise HTTPException(status_code=400, detail=f"au plus {limits.max_frequencies} fréquences")
+        link = gateway.links.get(meta.srs_port)
+        if link is None:
+            raise HTTPException(status_code=404, detail=f"srs_port inconnu : {meta.srs_port}")
+        return link
+
+    def sender_name(meta: MetaIn) -> str:
+        name = _clean(meta.name or "") or settings.name
+        if len(name) > limits.max_name_chars:
+            raise HTTPException(status_code=400, detail=f"nom trop long (au plus {limits.max_name_chars})")
+        return name
+
+    def require_connected(link: ServerLink) -> None:
+        if not link.conn.connected:
+            raise HTTPException(status_code=503, detail=f"serveur SRS {link.srs_port} non connecté")
+
+    def build_message(meta: MetaIn, name: str, audio, label: str) -> Message:
+        mods = [Modulation[m] for m in meta.modulations]
+        if len(mods) == 1:
+            mods = mods * len(meta.frequencies)
+        position = Position(meta.position.lat, meta.position.lon, meta.position.alt) if meta.position else None
+        return Message(frequencies_mhz=list(meta.frequencies), modulations=mods, coalition=meta.coalition,
+                       name=name, position=position, audio=audio, label=label)
+
+    def accepted(link: ServerLink, message: Message) -> JSONResponse:
+        queued = link.transmitter.submit(message)
+        return JSONResponse(status_code=202, content={"id": message.id, "queued": queued})
+
+    @app.post("/say", dependencies=[Depends(check_key)])
+    async def say(request: Request):
+        body = await read_limited(request, limits.max_text_chars * 4 + _JSON_OVERHEAD)
+        try:
+            req = SayIn.model_validate_json(body)
+        except ValidationError as e:
+            raise HTTPException(status_code=400, detail=_errors(e)) from None
+        text = _clean(req.text)
+        if not text:
+            raise HTTPException(status_code=400, detail="texte vide")
+        if len(text) > limits.max_text_chars:
+            raise HTTPException(status_code=413, detail=f"texte trop long (au plus {limits.max_text_chars})")
+        link = target(req)
+        name = sender_name(req)
+        try:
+            voice = gateway.tts.resolve(req.voice)
+        except VoiceError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+        require_connected(link)
+
+        async def audio():
+            return await gateway.tts.synthesize(text, voice)
+
+        return accepted(link, build_message(req, name, audio, f"{voice} : {text[:60]}"))
+
+    @app.post("/play", dependencies=[Depends(check_key)])
+    async def play(request: Request):
+        body = await read_limited(request, limits.max_file_bytes + _MULTIPART_OVERHEAD)
+
+        async def replay():
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        try:
+            form = await Request(request.scope, replay).form(max_files=1, max_fields=1)
+        except Exception as e:  # corps multipart mal formé
+            raise HTTPException(status_code=400, detail=f"multipart illisible : {e}") from None
+        meta_raw, upload = form.get("meta"), form.get("file")
+        if not isinstance(meta_raw, str) or not isinstance(upload, UploadFile):
+            raise HTTPException(status_code=400, detail="champs meta (JSON) et file (fichier) requis")
+        try:
+            meta = MetaIn.model_validate_json(meta_raw)
+        except ValidationError as e:
+            raise HTTPException(status_code=400, detail=_errors(e)) from None
+        data = await upload.read()
+        if len(data) > limits.max_file_bytes:
+            raise HTTPException(status_code=413, detail=f"fichier trop gros (au plus {limits.max_file_bytes} octets)")
+        link = target(meta)
+        name = sender_name(meta)
+        require_connected(link)
+        try:
+            pcm = await decode_file(data, limits.max_audio_seconds)
+        except AudioError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+
+        async def audio():
+            return pcm
+
+        return accepted(link, build_message(meta, name, audio, f"fichier {upload.filename or '?'}"))
+
+    @app.get("/health", dependencies=[Depends(check_key)])
+    async def health():
+        return {"servers": [
+            {"srs_port": link.srs_port, "connected": link.conn.connected, "srs_version": link.conn.server_version}
+            for link in gateway.links.values()
+        ]}
+
+    return app
+
+
+def jsonable(errors) -> list:
+    """Erreurs de validation FastAPI sans l'entrée, sérialisables."""
+    out = []
+    for err in errors:
+        out.append({"loc": list(err.get("loc", [])), "msg": str(err.get("msg", ""))})
+    return json.loads(json.dumps(out, default=str))
