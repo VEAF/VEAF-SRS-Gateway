@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Spike S3 Opus WebCodecs</title>
+<meta name="claude:search" content="Page de test jetable qui vérifie si le navigateur sait encoder et décoder de l'Opus 16 kHz mono en trames de 40 ms avec WebCodecs. Elle lance les tests au chargement, affiche un tableau de verdict OK, partiel ou KO par capacité, et un bloc texte à copier. Un test optionnel passe par le micro ou un fichier audio.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: rapport de test clinique, lisible d'un coup d'œil.
+   IDEA: un procès-verbal d'essai, une ligne par capacité.
+   PICTURE: le tableau de verdict lui-même, en haut.
+   COLOUR and TYPE: blanc, encre #101418, aplat jaune #ffd84a derrière le verdict global ; Manrope.
+   LAYOUT: une colonne, verdict, tableau, bloc à copier, tests manuels, journal. */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#101418);--ink:light-dark(#101418,#eef1f4);--mut:light-dark(#5b6670,#9aa6b1);--line:light-dark(#dde2e7,#2a323a);--slab:#ffd84a;--ok:light-dark(#0b7a3b,#4cd98a);--ko:light-dark(#b3261e,#ff7b72);--pa:light-dark(#9a5b00,#ffc05c);--card:light-dark(#f5f7f9,#171d23)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Manrope,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(20px,4vw,48px) max(5vw,16px);max-width:1000px;margin:0 auto}
+h1{font-size:clamp(28px,5vw,40px);line-height:1.05;margin:0 0 8px;text-wrap:balance}
+h2{font-size:20px;margin:32px 0 10px}
+p{margin:0 0 10px;max-width:70ch}.mut{color:var(--mut);font-size:14px}
+.slab{background:var(--slab);color:#101418;padding:16px 20px;border-radius:6px;font-weight:700;font-size:clamp(18px,3vw,24px);margin:18px 0}
+.slab small{display:block;font-weight:400;font-size:15px;margin-top:4px}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:13px;color:var(--mut);font-weight:600}
+td.st{white-space:nowrap;font-weight:700}
+.OK{color:var(--ok)}.KO{color:var(--ko)}.PARTIEL{color:var(--pa)}.NA,.ATTENTE{color:var(--mut)}
+td code{font-size:13px}
+textarea{width:100%;min-height:220px;font:13px/1.45 ui-monospace,Consolas,monospace;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:10px}
+button,label.btn{font:600 16px Manrope,system-ui,sans-serif;min-height:44px;padding:8px 16px;border-radius:6px;border:1px solid var(--ink);background:var(--ink);color:var(--bg);cursor:pointer;display:inline-flex;align-items:center}
+button.sec,label.btn{background:transparent;color:var(--ink)}
+button:focus-visible,label.btn:focus-within{outline:3px solid var(--slab);outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:10px 0}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+pre{overflow-x:auto;background:var(--card);padding:10px;border-radius:6px;font-size:12px;max-height:340px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:6.5em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6em;margin-inline-start:-6.5em;color:var(--mut);font-weight:400}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<div class="band">
+<h1>Opus 16 kHz par WebCodecs : ce navigateur sait-il le faire ?</h1>
+<p class="mut">Spike S3 de la passerelle SRS VEAF. Les tests sans micro partent seuls au chargement, sur un signal généré. Format visé, celui de SRS : Opus 16 kHz, mono, trames de 40 ms, mode VoIP.</p>
+<div class="slab" id="global">Tests en cours…</div>
+<table class="stack" id="tbl"><thead><tr><th>Capacité</th><th>Verdict</th><th>Détail</th></tr></thead><tbody></tbody></table>
+
+<h2>Bloc à copier dans le chat</h2>
+<div class="row"><button id="copy">Copier le résumé</button><span class="mut" id="copied"></span></div>
+<textarea id="sum" readonly></textarea>
+
+<h2>Test avec une vraie voix (optionnel)</h2>
+<p>Le micro est souvent bloqué quand la page est ouverte dans le cadre d'un artifact. Si c'est le cas, prends un fichier audio (un mémo vocal, un MP3) : le test est le même, sans la capture.</p>
+<div class="row">
+<button id="mic" class="sec">Micro : enregistrer 4 s</button>
+<label class="btn" for="file">Choisir un fichier audio<input type="file" id="file" accept="audio/*"></label>
+<button id="play" class="sec" disabled>Réécouter le décodé</button>
+</div>
+<p class="mut" id="voice">Après l'écoute, dis-moi ce que tu entends :</p>
+<div class="row"><button class="sec" data-ear="bonne" disabled>Voix claire</button><button class="sec" data-ear="dégradée" disabled>Voix dégradée</button><button class="sec" data-ear="inaudible" disabled>Rien ou bruit</button></div>
+
+<h2>Journal</h2>
+<pre id="log"></pre>
+</div>
+
+<script>
+{
+const REF = {"lib": "libopus de PyOgg 0.6.14a1, appel natif comme SRS (opus_encoder_create 16000, 1, VOIP)", "frames": ["UMHN2S+isghmNb8v9Ne2QmxWMcZ7z8EpSW3pAoJ6cCOTftKJLXVQMQdqN8HFT9YBXGsYhF4vQQ4TRljQH5/xXVNu1FBpS2+PQoF/aj7JRTw4oWSvqYw9O94DuU+MAhneM8bPE3qSbVPY94rtiRo4sHTAgt9mOXnYCfDAXpUtOxA=", "UNCdcBZNq36RE6pj/E0kUo1nuKAHLA10tNvnRAWdQGbF7Owdt96KldyVKq5dyvSPTtCilIhwSLUJexw/V+gyH4/qvx/GfLOy0B/IIGa196slpR4MU8hjjO661bmJV75+aUWKAacdFfUXRaSbzOC/CTnZs7IhBZ7+9Jpvt/BzG7kafoLMHRMmBjftDS1bKUbjEkzpFA==", "UNCdy2vxVOCKWMHwwqN6vaJZ8kFHnR+vqjyidmn9oJZ6h1tV8IXzQ2neBzyQc+cra96SiIPDbTTFedOrMvlY1okIsTCRz8YnPaN5ofAfgdidNbuIOa76batCQAEoDJ7ZQhT/fRKkFXnVMldOo0l6Zmy/oxnnqOT1RUKwvh1uOZkK/cRjPLJJ95ykSgg98Vn62ETSY3A=", "UNCdy2vxEvYaPEPUb7sIuucnUJHoyTrWbS0h6xZZcwilhG+IR1P46YSBSEzI/xdWTcYH/urEUtv2M4aSD8Nmp4ByfJHzh9vCfPuYrsP9HczR4mhlJweCV7O2yXtfUiu9LA9xgFXgzQjl070wmPPxnA/zByli5j3dIN7JOFxolFzASSKpL4P5+wnbpaMY6y74rW3x8JarJ0A=", "UNFLKmvmCoiCmMf2wWnTQiHzOW7lVYHbw4+MiYoWGPB0nSHL3uzBqH9GqVJ59T+Q1J1Ui/CdLmc1BS9R05yitojG8qsAcbG2mh57+jJX9a9GKoBnnzP5VOfq8QCVusnwga+XqEdzGsiqagDQxIFM5GUa4XUC014i0644Tc8mQHdTeRcrDSsgKuv3wSMLA0DcgLTfmcA=", "UNFLK6PFLynnj57c7PE8yOS9BIspk5fF7qnCnqtum+L4waQ13awl5Q3i3a3kS1a1yeXS52EbcJNysI6EVrBoAd4HWJPfC87tUjJXZdR79CO6BcCTiIb8+U7vzckLo6in7tob+BAk+6CV2xsUwEMrmDjq/uUtI7t+Y/ye5iOfY5/XNDWagRY0", "UNHmK2vxEvYaPEPTnhgrJ/VadBVMgZVfhCcTGrwy+Vqm8QVzCqx8uySm8Jj8ef52VdKDZ9GGwUH422mNPU8W2YIUOS4JVu/7qFJDH3HqE6NdBX219APJ346RrMZ4BCfTm/RLenPm/BXziv4zg3KSzyI/sPyMighhNXTp5/Y=", "UNKTi6PGTXPgQZ5cx9zRmBGsktREc3lGhREhsRKzt4D052nKwXy4xXENcRFOJGOrFUn6dzL9hN9lUz6STfRbg2r70oHCsDYuYquejyzl3e7qw10DVFqgHvB/HYIFEZWrRY4jVMJEJ3ZfHonQ/0pv5pCjAqyxfWj098lBOLxnetA=", "UNKKW2vxNzi5z9+X3MRT4m5lZJQCcI2CmFSS1MX1jrPjlmKnL+1y9AEEdWd4GUS7i4+eEeXCglrJazoovv2b+KpaioFVV9crN7cczlf3HpTT9QbnKmxTxRWP74CF7Zc8a3KBCozhz+es/nPZDCoR9HOd6A+enJw2Pg==", "UNKmLGHMKpnCtA4Z7Vscx15/EEA8fPE/gb3p5eYcx4mZjBblt92uFYUE5H8ox7SMuLw4HFYIhBGHdvVuJLePO/gpwvIhtI/28/DNmjg6Ahg1ehbEBrhsD0rNuPrSU70NMLHAqEmet2PTGCocme5ILEKRB/NzmA==", "UNM3u6PFLynnj55dbDIjqk8v8GYBujPDFlRsInWUX3PjUiS3igNLM+z6wQf8iB3oOqtIbDM7MelbkVr6RGS3r8Eq0+6obm75w17dywoLp7YnFY8DhMBLKuqeHv56Qw1YDv0pKkrxp7/Ty30KPDnpVVZezpLksIA=", "UNM3u6PFadFShsvOyw8XvnqrIaLF778iH0Ce4pf1jiZ3vxCPNm0TCZD+srvIySoDrVuFOAEHqn0RAIlKVVew1SpwiKnps0amCP0V5Jqg0JacSBNBhYuHQFZkLiJPoqZjrAXnxlX66EGtYPIVvtyA", "UNTHEmHD+KTEMg4rBdBeJpEUCkzWdU0Q4+ybCzHDQcRILp9622tzJZaA7u7JPbNDrbxoGlqmRbI6sDqtXXJvQMqbC+VVUJl5Cj/y8RzrOqC2KpfIJMkor5pTuHMFIO6iHZKVEQY70PJw0CJeeW3GSA==", "UNTXwhMhJnEsfiXM2V+TJTmbXWkQ9G0YqZhQ6wVlD3O62JhCOaPmb8pHxjCKSeTusVzEAGlr1qpvaTlugyZPggS+sQ+a7BoBOPOuhlD0CRN4l/Xh7zy68hiYhcmU7ziaLFHYZGHxlfoYI7suvX4BDNsu32aiGQ==", "UNTtuMmz4pBJ6XVwnf7lKxeANv1FzAMHbmBKRzS5nyFjMhyjwNQg5tKdhaPSqN+43xgjSr45Gyk4zQzsQHUmyZ7Eb0BwYAnJ0O/E2nbgLNp0pTfi8AzCvWFH2OSH82FAGnLyFzJ+JwXhmUMbTfJoMQeeeuA=", "UNaBYE3sY0ljLbKuA6NwnHo49f2RZYRzE+5frCumk7QZ/GT85NzerPOldj/ifaSPiFqTEK9QofGMiVwA/b3H7DEhhAnJxiqzUx/LsUrNPcT9X6rIBjU9qDztDxFC2NQ52jS7ZEdDR9/jgA==", "UNaYVcYkDyqjABVwG1uejYZYjf8KK9tA8dt/Z6u94EpVv6GSRzW3I6g8ez/9zY5h4TYhLjn9imbvXllOWhdO5USbXH0j6A6tVFpFcTRT0bvmoU7l/9Nx3LM3wzKM", "UNa484mQIZqnXj3tlA7f3h8HkQ2qbQBaJnYsNkFMAUfl80q/AJZNCU8cINXQg+3h0UE0idpQv/C6H90bFeUepE7B6J3pGZblmgLGN3ovMlbheckbp5J59bI=", "UNZ1Foi9rvKd/843neWcPZMU93sCMl6dG3AIMRTwjwREuf4BaPhQm/5SlTAOZBK2PxQs5B1CsGBoJi7GbXaiCAkxoHkWQeP73bJgEDvRmZUDTUQ=", "UNaYVcYkDyqjABI3B8r9C/wUrkWQXB8WG7JX1ZumAX7wnBE/JIaXAP2wXhy9YfwIH9P8mWbZhOJnbyfDvgUfsMAAhVdYlr4ol6NOMH1oO/XBp1/KjlCODqGA", "UNaYVcY5xK5jABVwAI6sJdxUGqE+qetCb5soKFEPmnsiz4lzWGIgcsMWz6NjVXDeA8U8ONtgo4JV02b9Wx63+L7FX+kWK1d0fbktltUlM8MwGxffOn0jBWM9TbeA", "UJdxtcYkDyqjABVv7ZC9lDpQTBodjWFNivFK3CG4fbTBaLECONLpnTCq/dU1qxdyEU61+El0WgnAsOVTc4CmEnzcvHclnyQaoqk7Yk5o", "UB7lgBoBMamWQO+aENKWfEuKD+sgoA3iewJU5reW/a6Is8/VY5Ov3632PKf6Vhm3klBuIZrWi81wZjPJuP46s0YAkU5ppMzSxayUA2A=", "UB7lf/FDIbaAfYmRXra+GgqMNtajyoo7mvroIfgNj3IhHmQJnFFeYflS571762znQ1mePvp2NL8al2AG1qJCNWaEyYaR5jpn4d7RyA==", "UB7lf/FDIefsfwCsTkq254Gg0BgUNPQQDanpNAvnInEuIcXrJk/wHEzUEppWdMtN0qf5mpDCGAxbB6jtUll+/K663nYeg5/Eiffw"]};
+const SR = 16000, FR = 640, FDUR = 40000;
+const $ = id => document.getElementById(id);
+const rows = [], res = {};
+const logEl = $('log');
+const log = (...a) => { logEl.textContent += a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ') + '\n'; };
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let lastPcm = null, lastRate = SR, ear = null, voiceInfo = null;
+
+function set(id, label, st, detail) {
+  const r = rows.find(x => x.id === id);
+  if (r) Object.assign(r, {label, st, detail}); else rows.push({id, label, st, detail});
+  render();
+}
+function render() {
+  $('tbl').tBodies[0].innerHTML = rows.map(r => `<tr><td>${esc(r.label)}</td><td class="st ${r.st}">${r.st}</td><td>${esc(r.detail)}</td></tr>`).join('');
+  const L = [];
+  L.push('S3 Opus WebCodecs — ' + new Date().toLocaleString('fr-FR'));
+  L.push('Navigateur : ' + browserName());
+  L.push('UA : ' + navigator.userAgent);
+  L.push('Verdict global : ' + $('global').firstChild.textContent);
+  for (const r of rows) L.push(`[${r.st}] ${r.label} — ${r.detail}`);
+  if (ear) L.push('Écoute (avis humain) : ' + ear);
+  $('sum').value = L.join('\n');
+}
+function browserName() {
+  const u = navigator.userAgent;
+  const m = u.match(/Edg\/([\d.]+)/) || u.match(/Firefox\/([\d.]+)/) || u.match(/CriOS\/([\d.]+)/) || u.match(/FxiOS\/([\d.]+)/) || u.match(/Chrome\/([\d.]+)/) || u.match(/Version\/([\d.]+).*Safari/);
+  const n = /Edg\//.test(u) ? 'Edge' : /FxiOS/.test(u) ? 'Firefox iOS' : /CriOS/.test(u) ? 'Chrome iOS' : /Firefox\//.test(u) ? 'Firefox' : /Chrome\//.test(u) ? 'Chrome/Chromium' : /Safari\//.test(u) ? 'Safari' : 'inconnu';
+  const os = /iPhone|iPad/.test(u) ? 'iOS' : /Android/.test(u) ? 'Android' : /Mac OS X/.test(u) ? 'macOS' : /Windows/.test(u) ? 'Windows' : /Linux/.test(u) ? 'Linux' : '?';
+  return `${n} ${m ? m[1] : '?'} (${os})`;
+}
+
+// En-tête TOC d'un paquet Opus (RFC 6716 §3.1) : mode, bande, durée totale du paquet.
+function toc(p) {
+  const c = p[0] >> 3, code = p[0] & 3;
+  let mode, bw, d;
+  if (c < 12) { mode = 'SILK'; bw = ['NB','MB','WB'][c >> 2]; d = [10,20,40,60][c & 3]; }
+  else if (c < 16) { mode = 'Hybrid'; bw = c < 14 ? 'SWB' : 'FB'; d = [10,20][c & 1]; }
+  else { mode = 'CELT'; bw = ['NB','WB','SWB','FB'][(c - 16) >> 2]; d = [2.5,5,10,20][c & 3]; }
+  const n = code === 0 ? 1 : code < 3 ? 2 : (p[1] & 63);
+  return {mode, bw, ms: d * n, n};
+}
+// Énergie d'une fréquence (Goertzel), pour vérifier que le son décodé contient bien les deux tons.
+function goertzel(x, f, rate) {
+  const w = 2 * Math.PI * f / rate, k = 2 * Math.cos(w); let s1 = 0, s2 = 0;
+  for (let i = 0; i < x.length; i++) { const s = x[i] + k * s1 - s2; s2 = s1; s1 = s; }
+  return Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - k * s1 * s2)) / x.length;
+}
+function toneCheck(x, rate) {
+  const skip = Math.round(rate * 0.1), y = x.subarray(skip);
+  const a = goertzel(y, 440, rate), b = goertzel(y, 1200, rate), n = goertzel(y, 800, rate) + 1e-9;
+  return {ok: a / n > 10 && b / n > 10, r440: a / n, r1200: b / n};
+}
+function signal(nFrames) {
+  const x = new Float32Array(nFrames * FR);
+  for (let i = 0; i < x.length; i++) { const t = i / SR; x[i] = 0.3 * (Math.sin(2 * Math.PI * 440 * t) + Math.sin(2 * Math.PI * 1200 * t)) / 2; }
+  return x;
+}
+function audioData(pcm, i, rate = SR) {
+  return new AudioData({format: 'f32', sampleRate: rate, numberOfChannels: 1, numberOfFrames: FR, timestamp: Math.round(i * FR * 1e6 / rate), data: pcm.slice(i * FR, (i + 1) * FR)});
+}
+function plane(ad) {
+  const n = ad.numberOfFrames, out = new Float32Array(n);
+  const f = ad.format || '';
+  if (f.startsWith('f32')) { ad.copyTo(out, {planeIndex: 0, frameCount: n}); return out; }
+  if (f.startsWith('s16')) { const t = new Int16Array(n * (f === 's16' ? ad.numberOfChannels : 1)); ad.copyTo(t, {planeIndex: 0}); const st = f === 's16' ? ad.numberOfChannels : 1; for (let i = 0; i < n; i++) out[i] = t[i * st] / 32768; return out; }
+  try { ad.copyTo(out, {planeIndex: 0, format: 'f32-planar'}); return out; } catch (e) { throw new Error('format de sortie ' + f + ' non lu'); }
+}
+
+const ENC_CFGS = [
+  {name: '40 ms + voip', cfg: {codec: 'opus', sampleRate: SR, numberOfChannels: 1, opus: {format: 'opus', frameDuration: FDUR, application: 'voip'}}},
+  {name: '40 ms sans application', cfg: {codec: 'opus', sampleRate: SR, numberOfChannels: 1, opus: {format: 'opus', frameDuration: FDUR}}},
+  {name: 'opus sans options', cfg: {codec: 'opus', sampleRate: SR, numberOfChannels: 1}},
+  {name: 'opus 48 kHz sans options', cfg: {codec: 'opus', sampleRate: 48000, numberOfChannels: 1}},
+];
+let encCfg = null;
+
+async function encode(cfg, pcm, rate = SR) {
+  const chunks = [];
+  const enc = new AudioEncoder({output: c => { const b = new Uint8Array(c.byteLength); c.copyTo(b); chunks.push({b, dur: c.duration, ts: c.timestamp}); }, error: e => log('erreur encodeur', String(e))});
+  enc.configure(cfg);
+  const n = Math.floor(pcm.length / FR);
+  const t0 = performance.now();
+  for (let i = 0; i < n; i++) { const ad = audioData(pcm, i, rate); enc.encode(ad); ad.close(); }
+  await enc.flush();
+  const ms = performance.now() - t0;
+  enc.close();
+  return {chunks, ms, n};
+}
+async function decode(packets, rate) {
+  const parts = []; let outRate = 0;
+  const dec = new AudioDecoder({output: ad => { outRate = ad.sampleRate; parts.push(plane(ad)); ad.close(); }, error: e => log('erreur décodeur', String(e))});
+  dec.configure({codec: 'opus', sampleRate: rate, numberOfChannels: 1});
+  const t0 = performance.now();
+  packets.forEach((b, i) => dec.decode(new EncodedAudioChunk({type: 'key', timestamp: i * FDUR, duration: FDUR, data: b})));
+  await dec.flush();
+  const ms = performance.now() - t0;
+  dec.close();
+  const len = parts.reduce((s, p) => s + p.length, 0), out = new Float32Array(len); let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return {pcm: out, ms, rate: outRate || rate};
+}
+function packetStats(chunks) {
+  const sz = chunks.map(c => c.b.length), t = chunks.map(c => toc(c.b));
+  const durs = [...new Set(t.map(x => x.ms))], modes = [...new Set(t.map(x => `${x.mode} ${x.bw} ${x.n}×${x.ms / x.n} ms`))];
+  const avg = sz.reduce((a, b) => a + b, 0) / sz.length;
+  const kbps = durs.length === 1 ? (avg * 8 / durs[0]) : NaN;
+  return {n: sz.length, min: Math.min(...sz), max: Math.max(...sz), avg, durs, modes, kbps, chunkDur: [...new Set(chunks.map(c => c.dur))]};
+}
+const fmt = (x, d = 1) => Number.isFinite(x) ? x.toFixed(d).replace('.', ',') : '?';
+
+async function run() {
+  log('UA', navigator.userAgent);
+  const api = ['AudioEncoder', 'AudioDecoder', 'AudioData', 'EncodedAudioChunk'].filter(k => typeof window[k] === 'function');
+  const secure = window.isSecureContext;
+  set('api', 'API WebCodecs audio présente', api.length === 4 ? 'OK' : api.length ? 'PARTIEL' : 'KO', `présentes : ${api.join(', ') || 'aucune'} ; contexte sécurisé : ${secure ? 'oui' : 'non'}`);
+  if (!api.includes('AudioDecoder')) { finish(); return; }
+
+  // Encodeur : configurations, de la plus exigeante à la plus simple.
+  if (api.includes('AudioEncoder')) {
+    const found = [];
+    for (const c of ENC_CFGS) {
+      try { const r = await AudioEncoder.isConfigSupported(c.cfg); log('isConfigSupported encodeur', c.name, r.supported, r.config); found.push({c, r}); }
+      catch (e) { log('isConfigSupported encodeur', c.name, 'exception', String(e)); found.push({c, r: {supported: false}, e}); }
+    }
+    const best = found.find(f => f.r.supported);
+    if (best) {
+      encCfg = best.c.cfg;
+      const kept = best.r.config && best.r.config.opus ? Object.keys(best.r.config.opus).join(', ') : 'aucune option opus rendue';
+      const st = best.c === ENC_CFGS[0] ? 'OK' : 'PARTIEL';
+      set('encCfg', 'Encodeur Opus 16 kHz mono 40 ms VoIP (isConfigSupported)', st, `retenue : ${best.c.name} ; options reconnues : ${kept} ; refusées : ${found.filter(f => !f.r.supported).map(f => f.c.name).join(', ') || 'aucune'}`);
+    } else set('encCfg', 'Encodeur Opus 16 kHz mono 40 ms VoIP (isConfigSupported)', 'KO', 'aucune configuration Opus acceptée' + (found[0].e ? ' : ' + found[0].e : ''));
+  } else set('encCfg', 'Encodeur Opus 16 kHz mono 40 ms VoIP (isConfigSupported)', 'KO', 'AudioEncoder absent');
+
+  for (const rate of [16000, 48000]) {
+    let ok = false, info = '';
+    try { const r = await AudioDecoder.isConfigSupported({codec: 'opus', sampleRate: rate, numberOfChannels: 1}); ok = r.supported; info = JSON.stringify(r.config); }
+    catch (e) { info = String(e); }
+    res['dec' + rate] = ok;
+    set('dec' + rate, `Décodeur Opus mono, sortie ${rate / 1000} kHz (isConfigSupported)`, ok ? 'OK' : 'KO', info);
+  }
+
+  // Descente : décoder des trames produites par libopus natif, comme celles des clients SRS.
+  if (res.dec16000 || res.dec48000) {
+    const pk = REF.frames.map(s => Uint8Array.from(atob(s), c => c.charCodeAt(0)));
+    const t = toc(pk[0]);
+    const rate = res.dec48000 ? 48000 : 16000;
+    try {
+      const d = await decode(pk, rate), tc = toneCheck(d.pcm, d.rate);
+      const exp = pk.length * 0.04 * d.rate;
+      set('ref', 'Décodage de trames libopus natif (format SRS : ' + `${t.mode} ${t.bw} ${t.ms} ms)`, tc.ok && Math.abs(d.pcm.length - exp) <= d.rate * 0.04 ? 'OK' : 'KO',
+        `${pk.length} trames → ${d.pcm.length} échantillons, sortie à ${d.rate / 1000} kHz pour ${rate / 1000} demandés (attendu ${exp}) ; tons 440/1200 Hz à ${fmt(tc.r440, 0)}× et ${fmt(tc.r1200, 0)}× le bruit`);
+    } catch (e) { set('ref', 'Décodage de trames libopus natif', 'KO', String(e)); }
+  }
+
+  // Montée : encoder 2 s, lire les en-têtes, décoder et comparer.
+  if (encCfg) {
+    const pcmIn = signal(50);
+    try {
+      const rate = encCfg.sampleRate;
+      const src = rate === SR ? pcmIn : null;
+      if (!src) throw new Error('seule une configuration 48 kHz passe : test d\'aller-retour 16 kHz impossible');
+      const e = await encode(encCfg, src);
+      const s = packetStats(e.chunks);
+      log('paquets', s);
+      const is40 = s.durs.length === 1 && s.durs[0] === 40;
+      set('frames', 'Trames de 40 ms en sortie d\'encodeur', is40 ? 'OK' : 'KO',
+        `${s.n} paquets pour ${e.n} blocs de 40 ms ; durée par paquet (en-tête Opus) : ${s.durs.join(' / ')} ms ; mode : ${s.modes.join(', ')} ; chunk.duration : ${s.chunkDur.join(' / ')} µs`);
+      set('size', 'Taille des trames et débit', s.n ? 'OK' : 'KO', `${s.min} à ${s.max} octets, moyenne ${fmt(s.avg)} ; débit ${fmt(s.kbps)} kbit/s (libopus natif : ${fmt(REF.frames.reduce((a, f) => a + atob(f).length, 0) / REF.frames.length)} octets)`);
+      const decRate = res.dec16000 ? 16000 : 48000;
+      const d = await decode(e.chunks.map(c => c.b), decRate), tc = toneCheck(d.pcm, d.rate);
+      set('rt', 'Aller-retour encodage puis décodage', tc.ok ? 'OK' : 'KO', `2 s de signal → ${d.pcm.length} échantillons, sortie à ${d.rate / 1000} kHz pour ${decRate / 1000} demandés ; tons 440/1200 Hz à ${fmt(tc.r440, 0)}× et ${fmt(tc.r1200, 0)}× le bruit`);
+      // Temps par trame, sur 10 s de signal.
+      const big = signal(250);
+      const e2 = await encode(encCfg, big);
+      const d2 = await decode(e2.chunks.map(c => c.b), decRate);
+      const pe = e2.ms / e2.n, pd = d2.ms / e2.chunks.length;
+      const grade = x => x < 10 ? 'OK' : x < 40 ? 'PARTIEL' : 'KO';
+      set('perf', 'Temps par trame (250 trames)', grade(Math.max(pe, pd)), `encodage ${fmt(pe, 2)} ms, décodage ${fmt(pd, 2)} ms par trame de 40 ms`);
+      // Débit forcé : certains navigateurs ignorent 'voip' et encodent en CELT à 64 kbit/s.
+      const brCfg = {...encCfg, bitrate: 24000};
+      const brSup = await AudioEncoder.isConfigSupported(brCfg).catch(e => ({supported: false, e}));
+      log('isConfigSupported bitrate 24000', brSup.supported, brSup.config);
+      if (brSup.supported) {
+        const e3 = await encode(brCfg, pcmIn), s3 = packetStats(e3.chunks);
+        const d3 = await decode(e3.chunks.map(c => c.b), decRate), tc3 = toneCheck(d3.pcm, d3.rate);
+        const st = s3.durs.length === 1 && s3.durs[0] === 40 && tc3.ok ? (s3.kbps <= 30 ? 'OK' : 'PARTIEL') : 'KO';
+        set('br', 'Débit forcé à 24 kbit/s (bitrate)', st, `${fmt(s3.kbps)} kbit/s mesurés, ${fmt(s3.avg)} octets en moyenne ; mode : ${s3.modes.join(', ')} ; tons ${tc3.ok ? 'présents' : 'absents'}`);
+      } else set('br', 'Débit forcé à 24 kbit/s (bitrate)', 'KO', 'configuration refusée' + (brSup.e ? ' : ' + brSup.e : ''));
+    } catch (e) { set('frames', 'Encodage Opus', 'KO', String(e)); log(e.stack || String(e)); }
+  }
+  finish();
+}
+
+function finish() {
+  const g = id => (rows.find(r => r.id === id) || {}).st;
+  const down = g('ref') === 'OK', up = g('frames') === 'OK' && g('rt') === 'OK';
+  let t, s;
+  if (down && up) { t = 'OK : Opus 16 kHz 40 ms en montée et en descente'; s = 'Le client web peut tout faire dans le navigateur.'; }
+  else if (down) { t = 'PARTIEL : décodage OK, encodage non conforme'; s = 'Descente possible ; la montée passe par le repli PCM (la passerelle encode).'; }
+  else { t = 'KO : pas de décodage Opus par WebCodecs'; s = 'Il faudrait un décodeur Opus en WebAssembly, ou un décodage par la passerelle.'; }
+  $('global').innerHTML = esc(t) + '<small>' + esc(s) + '</small>';
+  if (!rows.find(r => r.id === 'voice')) set('voice', 'Voix réelle (micro ou fichier)', 'ATTENTE', 'test manuel, voir plus bas');
+  render();
+}
+
+// Voix réelle : PCM à 16 kHz par OfflineAudioContext, puis même chaîne que le signal généré.
+async function to16k(buf) {
+  const n = Math.ceil(buf.duration * SR);
+  const off = new OfflineAudioContext(1, n, SR);
+  const s = off.createBufferSource(); s.buffer = buf; s.connect(off.destination); s.start();
+  return (await off.startRendering()).getChannelData(0);
+}
+async function voiceTest(pcm, how) {
+  if (!encCfg || encCfg.sampleRate !== SR) { set('voice', 'Voix réelle (' + how + ')', 'KO', 'pas d\'encodeur Opus 16 kHz'); return; }
+  try {
+    const e = await encode(encCfg, pcm), s = packetStats(e.chunks);
+    const rate = res.dec48000 ? 48000 : 16000;
+    const d = await decode(e.chunks.map(c => c.b), rate);
+    lastPcm = d.pcm; lastRate = d.rate;
+    voiceInfo = `${how} : ${fmt(pcm.length / SR)} s → ${s.n} paquets de ${s.durs.join('/')} ms, ${fmt(s.avg)} octets en moyenne (${fmt(s.kbps)} kbit/s), mode ${s.modes.join(', ')}`;
+    set('voice', 'Voix réelle (' + how + ')', 'OK', voiceInfo + ' ; écoute à confirmer');
+    $('play').disabled = false;
+    document.querySelectorAll('[data-ear]').forEach(b => b.disabled = false);
+  } catch (e) { set('voice', 'Voix réelle (' + how + ')', 'KO', String(e)); }
+}
+$('play').onclick = async () => {
+  try {
+    const ctx = new AudioContext(); const b = ctx.createBuffer(1, lastPcm.length, lastRate); b.copyToChannel(lastPcm, 0);
+    const s = ctx.createBufferSource(); s.buffer = b; s.connect(ctx.destination); s.start();
+  } catch (e) { log('lecture refusée', String(e)); }
+};
+document.querySelectorAll('[data-ear]').forEach(b => b.onclick = () => { ear = b.dataset.ear; const r = rows.find(x => x.id === 'voice'); if (r) set('voice', r.label, ear === 'bonne' ? 'OK' : ear === 'dégradée' ? 'PARTIEL' : 'KO', voiceInfo + ' ; écoute : ' + ear); });
+$('file').onchange = async ev => {
+  const f = ev.target.files[0]; if (!f) return;
+  try { const ctx = new AudioContext(); const buf = await ctx.decodeAudioData(await f.arrayBuffer()); ctx.close(); const pcm = await to16k(buf); await voiceTest(pcm.subarray(0, Math.min(pcm.length, SR * 10)), 'fichier'); }
+  catch (e) { set('voice', 'Voix réelle (fichier)', 'KO', 'lecture du fichier : ' + e); }
+};
+$('mic').onclick = async () => {
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true}}); }
+  catch (e) { set('voice', 'Voix réelle (micro)', 'NA', `micro refusé (${e.name}) : normal dans le cadre d'un artifact, prends un fichier audio`); return; }
+  $('mic').disabled = true; $('mic').textContent = 'Parle… (4 s)';
+  let ctx, path;
+  try { ctx = new AudioContext({sampleRate: SR}); ctx.createMediaStreamSource(stream); path = 'AudioContext à 16 kHz direct'; }
+  catch (e) { if (ctx) ctx.close(); ctx = new AudioContext(); path = `AudioContext à ${ctx.sampleRate} Hz puis rééchantillonnage (16 kHz direct refusé : ${e.name})`; }
+  log('capture', path);
+  const src = ctx.createMediaStreamSource(stream), sp = ctx.createScriptProcessor(4096, 1, 1), parts = [];
+  sp.onaudioprocess = ev => parts.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+  src.connect(sp); sp.connect(ctx.destination);
+  await new Promise(r => setTimeout(r, 4000));
+  src.disconnect(); sp.disconnect(); stream.getTracks().forEach(t => t.stop());
+  const len = parts.reduce((s, p) => s + p.length, 0), raw = new Float32Array(len); let o = 0; for (const p of parts) { raw.set(p, o); o += p.length; }
+  const rate = ctx.sampleRate; await ctx.close();
+  let pcm = raw;
+  if (rate !== SR) { const tmp = new AudioBuffer({length: raw.length, numberOfChannels: 1, sampleRate: rate}); tmp.copyToChannel(raw, 0); pcm = await to16k(tmp); }
+  $('mic').disabled = false; $('mic').textContent = 'Micro : enregistrer 4 s';
+  await voiceTest(pcm, 'micro, ' + path);
+};
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('sum').value); $('copied').textContent = 'Copié.'; }
+  catch (e) { $('sum').select(); $('copied').textContent = 'Copie refusée : le texte est sélectionné, copie-le à la main.'; }
+};
+run().catch(e => { log('échec', e.stack || String(e)); set('fatal', 'Exécution des tests', 'KO', String(e)); finish(); });
+}
+</script>
+</body>
+</html>
