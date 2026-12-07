@@ -209,3 +209,15 @@ async def test_message_dropped_when_channel_stays_disconnected(tx, fake_srs, mon
     tx.submit(message(0.2, channel="atc"))
     await wait_idle(tx, 3)
     assert fake_srs.voice == []
+
+
+async def test_brief_outage_does_not_drop_long_waiting_message(tx, fake_srs, monkeypatch):
+    """Le délai de grâce part de la coupure, pas de la mise en file."""
+    monkeypatch.setattr(tx_module, "DISCONNECTED_GRACE_S", 0.3)
+    tx.submit(message(1.5, channel="atc"))
+    tx.submit(message(0.2, channel="atc"))
+    await asyncio.sleep(0.8)  # le second attend depuis plus que le délai de grâce
+    before = len(fake_srs.voice)
+    fake_srs.drop_connections()  # coupure brève : reconnexion en quelques dizaines de ms
+    await wait_idle(tx, 5)
+    assert len(fake_srs.voice) - before >= 5  # le second message est bien parti

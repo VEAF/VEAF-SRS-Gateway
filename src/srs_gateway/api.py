@@ -138,14 +138,14 @@ def create_app(gateway: Gateway) -> FastAPI:
     def target(meta: MetaIn) -> tuple[ServerLink, str]:
         if len(meta.frequencies) > limits.max_frequencies:
             raise HTTPException(status_code=400, detail=f"au plus {limits.max_frequencies} fréquences")
+        link = gateway.links.get(meta.srs_port)
+        if link is None:
+            raise HTTPException(status_code=404, detail=f"srs_port inconnu : {meta.srs_port}")
         channel = meta.channel or settings.default_channel
         if channel not in channel_names:
             raise HTTPException(
                 status_code=400, detail=f"canal inconnu (disponibles : {', '.join(channel_names)})"
             )
-        link = gateway.links.get(meta.srs_port)
-        if link is None:
-            raise HTTPException(status_code=404, detail=f"srs_port inconnu : {meta.srs_port}")
         return link, channel
 
     def sender_name(meta: MetaIn, channel: str) -> str:

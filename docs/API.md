@@ -151,7 +151,7 @@ Un message part quand son audio est prêt, qu'aucune de ses fréquences n'est oc
 Un message qui ne peut pas partir réserve ses fréquences : aucun message arrivé après lui ne le double sur l'une d'elles.
 Il ne garde rien pendant qu'il attend : pas d'interblocage, et chaque fréquence se libère à la fin de l'émission en cours, donc pas de famine.
 La synthèse commence dès la mise en file : elle avance pendant que d'autres messages passent.
-Un message en file depuis plus de 15 s, dont le canal n'a plus aucune connexion prête, est abandonné et journalisé.
+Quand un canal n'a plus aucune connexion prête depuis 15 s, ses messages en attente sont abandonnés et journalisés ; une coupure plus brève ne fait que les retarder.
 
 ### Sens de `queued`
 

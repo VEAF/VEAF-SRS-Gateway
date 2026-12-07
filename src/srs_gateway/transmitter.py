@@ -34,7 +34,7 @@ log = logging.getLogger(__name__)
 
 _MAX_LATE_S = 0.2  # retard toléré avant de recaler l'horloge (le tampon de gigue SRS fait 400 ms)
 _RESCAN_S = 1.0  # nouvel examen de la file même sans événement (connexion revenue, par exemple)
-DISCONNECTED_GRACE_S = 15.0  # un message attend au plus ce temps qu'une connexion de son canal revienne
+DISCONNECTED_GRACE_S = 15.0  # canal sans connexion depuis ce temps : ses messages en attente sont abandonnés
 
 
 class QueueFull(RuntimeError):
@@ -85,6 +85,7 @@ class ServerTransmitter:
         self._waiting: list[_Job] = []
         self._active: dict[_Job, SrsConnection] = {}
         self._busy_conns: set[SrsConnection] = set()
+        self._down_since: dict[str, float] = {}  # canal sans connexion prête, depuis
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._runs: set[asyncio.Task] = set()
@@ -148,6 +149,11 @@ class ServerTransmitter:
         busy = frozenset().union(*(j.freqs for j in self._active))
         reserved: set[int] = set()
         now = asyncio.get_running_loop().time()
+        for channel in self.channels:
+            if self.connected(channel):
+                self._down_since.pop(channel, None)
+            else:
+                self._down_since.setdefault(channel, now)
         for job in list(self._waiting):
             msg = job.message
             if job.prep.done() and (job.prep.cancelled() or job.prep.exception() is not None):
@@ -155,7 +161,8 @@ class ServerTransmitter:
                 err = "annulée" if job.prep.cancelled() else repr(job.prep.exception())
                 log.error("Message %s abandonné : préparation de l'audio en échec (%s)", msg.id, err)
                 continue
-            if not self.connected(msg.channel) and now - job.since > DISCONNECTED_GRACE_S:
+            down = self._down_since.get(msg.channel)
+            if down is not None and now - max(down, job.since) > DISCONNECTED_GRACE_S:
                 self._waiting.remove(job)
                 job.prep.cancel()
                 log.warning(
