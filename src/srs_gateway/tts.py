@@ -16,6 +16,7 @@ import numpy as np
 
 from .audio import resample
 from .protocol import SAMPLE_RATE
+from .radio_speech import RadioSpeech
 
 log = logging.getLogger(__name__)
 
@@ -47,7 +48,7 @@ def _load_piper_voice(model: Path, threads: int):
 
 
 class PcmCache:
-    """Cache disque du PCM 16 kHz déjà synthétisé, clé = (voix, texte).
+    """Cache disque du PCM 16 kHz déjà synthétisé, clé = (voix, texte dit par Piper).
 
     Taille bornée : au-delà, les fichiers les moins récemment utilisés partent.
     """
@@ -105,12 +106,19 @@ class TtsEngine:
     """Synthèse Piper dans un unique thread de travail : un seul message synthétisé à la fois."""
 
     def __init__(
-        self, voices_dir: Path, allowed: list[str], default_voice: str, threads: int, cache: PcmCache | None
+        self,
+        voices_dir: Path,
+        allowed: list[str],
+        default_voice: str,
+        threads: int,
+        cache: PcmCache | None,
+        speech: RadioSpeech | None = None,
     ):
         self.voices_dir = voices_dir
         self.default_voice = default_voice
         self.threads = threads
         self.cache = cache
+        self.speech = speech
         self._voices: dict = {}
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="piper")
         self.available = [
@@ -142,8 +150,18 @@ class TtsEngine:
         pcm = np.concatenate([c.audio_int16_array for c in chunks])
         return resample(pcm, chunks[0].sample_rate, SAMPLE_RATE)
 
+    def spoken(self, text: str, voice: str) -> str:
+        """Le texte que Piper dira : la règle « parler radio » appliquée (`radio_speech`)."""
+        return self.speech.apply(text, voice) if self.speech is not None else text
+
     async def synthesize(self, text: str, voice: str) -> np.ndarray:
-        """Texte → PCM int16 16 kHz mono, depuis le cache si possible."""
+        """Texte → PCM int16 16 kHz mono, depuis le cache si possible.
+
+        La clé du cache porte sur le texte transformé : un changement de la règle ne ressert pas
+        l'ancien rendu.
+        """
+        text = self.spoken(text, voice)
+        log.debug("Texte dit (%s) : %s", voice, text)
         key = PcmCache.key(voice, text)
         loop = asyncio.get_running_loop()
         if (

@@ -8,6 +8,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .radio_speech import DEFAULT_WORDS, RadioSpeech
+
 ENV_CONFIG = "SRS_GATEWAY_CONFIG"
 ENV_API_KEY = "SRS_GATEWAY_API_KEY"
 DEFAULT_CONFIG = Path("config.toml")
@@ -66,6 +68,7 @@ class Settings:
     tts_threads: int = 1
     opus_library: str | None = None
     limits: Limits = field(default_factory=Limits)
+    speech: RadioSpeech = field(default_factory=RadioSpeech.create)
     log_level: str = "INFO"
 
     def server(self, srs_port: int) -> ServerConfig | None:
@@ -105,6 +108,21 @@ def _non_negative_int(value, what: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         raise ConfigError(f"{what} doit être un entier positif ou nul")
     return value
+
+
+def _speech(raw: dict) -> RadioSpeech:
+    """Section [speech] : sigles dits comme un mot (`words`), remplacements (`[speech.lexicon]`)."""
+    if not isinstance(raw, dict):
+        raise ConfigError("[speech] doit être une section")
+    words = raw.get("words", list(DEFAULT_WORDS))
+    if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() for w in words):
+        raise ConfigError("speech.words doit être une liste de mots")
+    lexicon = raw.get("lexicon", {})
+    if not isinstance(lexicon, dict) or not all(
+        isinstance(k, str) and k.strip() and isinstance(v, str) for k, v in lexicon.items()
+    ):
+        raise ConfigError("speech.lexicon doit associer un mot à un texte")
+    return RadioSpeech.create([w.strip() for w in words], {k.strip(): v for k, v in lexicon.items()})
 
 
 def load_settings(path: Path | None = None) -> Settings:
@@ -198,5 +216,6 @@ def load_settings(path: Path | None = None) -> Settings:
         tts_threads=_positive_int(tts.get("threads", 1), "tts.threads"),
         opus_library=raw.get("opus", {}).get("library") or None,
         limits=limits,
+        speech=_speech(raw.get("speech", {})),
         log_level=str(gateway.get("log_level", "INFO")).upper(),
     )
