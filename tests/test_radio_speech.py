@@ -470,6 +470,21 @@ def test_spell_in_a_sentence_keeps_its_punctuation():
     assert say("Contact SU-27") == "Contact [[ ˈɛsˈy ]] vingt-sept"
 
 
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("contactez l'ATC", "contactez [[ lˈatˈesˈe ]]"),  # pas « èl a-té-cé »
+        ("L’ILS est coupé", "[[ lˈiˈɛlˈɛs ]] est coupé"),
+        ("pas d'IFF", "pas [[ dˈiˈɛfˈɛf ]]"),
+        ("qu'UHF", "[[ kˈyˈaʃˈɛf ]]"),
+        ("le FAC, l'AWACS", "le [[ fˈakk, ]] l'AWACSS"),  # un sigle dit comme un mot reste du texte
+        ("aujourd'hui UHF", "aujourd'hui [[ ˈyˈaʃˈɛf ]]"),  # pas d'apostrophe collée au bloc
+    ],
+)
+def test_spell_takes_the_elided_consonant_in_its_block(text, said):
+    assert say(text) == said
+
+
 @pytest.mark.parametrize("word", ["SEAD", "NOTAM", "OK", "BREAK", "STOP", "PAN", "BRA", "ROGER", "CAP"])
 def test_default_words_are_said_as_words(word):
     assert say(f"Le {word} arrive") == f"Le {word} arrive"

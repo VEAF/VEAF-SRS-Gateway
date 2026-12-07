@@ -237,6 +237,10 @@ _WORD_AFTER_RE = re.compile(r"^[^\S\n]*(?:\[\[ )?([^\W\d_]+)")
 _LETTERS_BEFORE_RE = re.compile(r"([^\W\d_]+)-?$")
 _SIGLE_RE = re.compile(r"(?<![\w.])[A-Z]{2,5}(?![\w])")
 _SPACES_RE = re.compile(r"[ \t]{2,}")
+# Élision collée à un bloc de phonèmes : « l'ATC ». Seul devant le bloc, espeak lit « l' » comme la lettre
+# (`ˈɛl` : « contactez èl a-té-cé », phonèmes vérifiés le 2026-12-07). La consonne entre dans le bloc.
+_ELISION_BEFORE_BLOCK_RE = re.compile(r"(?<![\w])(qu|[cdjlmnst])['’]\[\[ ", re.IGNORECASE)
+_ELIDED = {"qu": "k", "c": "s", "d": "d", "j": "ʒ", "l": "l", "m": "m", "n": "n", "s": "s", "t": "t"}
 _BLOCK_PUNCT_RE = re.compile(r" ?\]\]\s*([,.;:!?])")
 
 
@@ -582,6 +586,7 @@ class RadioSpeech:
         source = text
         text = _INTEGER_RE.sub(lambda m: f" {self._integer(m, source)} ", source)
         text = _SIGLE_RE.sub(lambda m: self.sigle(m.group(0)), text)
+        text = _ELISION_BEFORE_BLOCK_RE.sub(lambda m: f"[[ {_ELIDED[m.group(1).lower()]}", text)
         text = _SPACES_RE.sub(" ", text)
         text = _AROUND_PAUSE_RE.sub(r"\1", text)  # pas d'espace autour d'un repère
         return _tidy(text)
