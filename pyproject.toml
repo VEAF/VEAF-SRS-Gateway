@@ -49,3 +49,6 @@ extend-exclude = ["spikes"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "ASYNC", "RUF", "SIM"]
 ignore = ["RUF001", "RUF002", "RUF003"]  # le français a des apostrophes et des espaces insécables
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["ASYNC110", "RUF059"]  # attentes par sondage et dépaquetages de fixtures : lisibles en test

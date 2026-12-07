@@ -39,7 +39,10 @@ def test_resample_matches_ideal_sine():
 
 
 def test_resample_removes_alias():
-    """Un son de 10 kHz n'existe pas à 16 kHz (Nyquist 8 kHz) : il doit disparaître, pas se replier à 6 kHz."""
+    """Un son de 10 kHz n'existe pas à 16 kHz (Nyquist 8 kHz).
+
+    Il doit disparaître, pas se replier à 6 kHz.
+    """
     src = tone(1.0, 10000, PIPER_RATE)
     out = resample(src, PIPER_RATE, SAMPLE_RATE)
     attenuation_db = 20 * np.log10(rms(out[1000:-1000]) / rms(src))
@@ -75,7 +78,8 @@ def make_file(fmt: str, seconds: float, freq: float = 440) -> bytes:
     codec = ["-c:a", "libmp3lame"] if fmt == "mp3" else ["-c:a", "libvorbis"]
     return subprocess.run(
         [ffmpeg_path(), "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
-         f"sine=frequency={freq}:sample_rate=44100:duration={seconds}", "-ac", "2", *codec, "-f", fmt, "pipe:1"],
+         f"sine=frequency={freq}:sample_rate=44100:duration={seconds}",
+         "-ac", "2", *codec, "-f", fmt, "pipe:1"],
         check=True, capture_output=True,
     ).stdout  # fmt: skip
 
