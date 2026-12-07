@@ -47,7 +47,8 @@ _DIGIT_KEYWORDS = {
     "radial",
 }
 
-_HEMISPHERES = {"N": "Nord", "S": "Sud", "E": "Est", "W": "Ouest", "O": "Ouest"}
+# « Est » seul, Piper le dit comme le verbe (« è ») : « Èst » se dit [ɛst] (mesuré le 2026-12-07).
+_HEMISPHERES = {"N": "Nord", "S": "Sud", "E": "Èst", "W": "Ouest", "O": "Ouest"}
 
 # N30°33.345 · N 41°36'12" · E032°45.444' · N41°36'12.5"
 _COORD = (

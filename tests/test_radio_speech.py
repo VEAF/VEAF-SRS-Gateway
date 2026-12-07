@@ -105,7 +105,7 @@ def test_several_frequencies():
 def test_coordinates_example_from_david():
     assert say("N30°33.345 E032°45.444") == (
         "Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, "
-        "Est zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre"
+        "Èst zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre"
     )
 
 
@@ -120,7 +120,7 @@ def test_coordinates_degrees_minutes_seconds():
     )
 
 
-@pytest.mark.parametrize(("letter", "name"), [("N", "Nord"), ("S", "Sud"), ("E", "Est"), ("O", "Ouest")])
+@pytest.mark.parametrize(("letter", "name"), [("N", "Nord"), ("S", "Sud"), ("E", "Èst"), ("O", "Ouest")])
 def test_hemispheres(letter, name):
     assert say(f"{letter}12°34") == f"{name} unité deux degrés trois quatre minutes"
 
@@ -128,7 +128,7 @@ def test_hemispheres(letter, name):
 def test_coordinate_in_a_sentence():
     assert say("Cible en N42°10.5 E041°52.75, au sol.") == (
         "Cible en Nord quatre deux degrés unité zéro minutes décimale cinq, "
-        "Est zéro quatre unité degrés cinq deux minutes décimale sept cinq, au sol."
+        "Èst zéro quatre unité degrés cinq deux minutes décimale sept cinq, au sol."
     )
 
 
@@ -217,5 +217,5 @@ def test_full_message():
     assert say("Ici VEAF Missions, contactez le JTAC en VHF sur 133.375, cible N30°33.345 E032°45.444.") == (
         "Ici V.E.A.F Missions, contactez le JTAC en V.H.F sur unité trois trois décimale trois sept cinq, "
         "cible Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, "
-        "Est zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre."
+        "Èst zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre."
     )
