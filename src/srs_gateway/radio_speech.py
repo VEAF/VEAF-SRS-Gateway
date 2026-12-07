@@ -39,7 +39,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-RULE_VERSION = 7
+RULE_VERSION = 8
 
 
 class Pause(StrEnum):
@@ -57,8 +57,8 @@ class Pause(StrEnum):
 DEFAULT_PAUSES = {Pause.SYMBOL: 0.25, Pause.GROUP: 0.375, Pause.LAT_LON: 0.75}
 _PAUSES_RE = re.compile("([\x01\x02\x03])")
 # Retiré du texte de l'appelant : nos repères de pause, et les bornes d'un bloc de phonèmes de Piper
-# (« [[ … ]] » : un bloc mal formé ou un phonème inconnu peut faire échouer la synthèse). Seuls `FIVE`
-# et deux mots de `NATO` (Mike, Papa) produisent un bloc.
+# (« [[ … ]] » : un bloc mal formé ou un phonème inconnu peut faire échouer la synthèse). Nos blocs :
+# `FIVE`, Mike et Papa de `NATO`, les sigles épelés (`spell`), FAC et HARM du lexique.
 _CALLER_RE = re.compile("[\x01\x02\x03]|\\[\\[|\\]\\]")
 
 
@@ -96,8 +96,21 @@ _ELISIONS = {
     for form in ("p_tit", "p_tits", "pt_it", "pt_its")
 }
 # Sigles toujours épelés, même s'ils se prononcent selon le critère : l'usage les épelle.
-DEFAULT_SPELLED = ("VEAF", "ILS", "ONU", "VOR", "INS")
-DEFAULT_LEXICON = {"JTAC": "jitac", "AAA": "triple A", "MANPADS": "manpad", **_ELISIONS}
+DEFAULT_SPELLED = ("VEAF", "ILS", "ONU", "VOR", "INS", "AIM")
+# Sigles dits autrement qu'à la lecture, corrigés à l'écoute du corpus par David (2026-12-07, WAV 113 à 118).
+# FAC et HARM : la voix affaiblit leur consonne finale, pourtant bien dans les phonèmes (« fa », « ahreuh ») ;
+# elle est doublée, comme le k de `FIVE`. AAA : la virgule sépare « triple » du « A » (sinon « tripla »).
+_SIGLE_LEXICON = {
+    "AAA": "triple, A",
+    "MANPADS": "manpad",
+    "JDAM": "jidam",
+    "HUD": "heud",
+    "SAR": "sizar",
+    "CSAR": "sizar",
+    "FAC": "[[ fˈakk ]]",
+    "HARM": "[[ ˈaʁmm ]]",
+}
+DEFAULT_LEXICON = {"JTAC": "jitac", **_SIGLE_LEXICON, **_ELISIONS}
 
 # Mot avant le nombre qui en fait un numéro (décision de David ; manuel §1-E pour piste et radiale).
 _NUMBER_BEFORE = {
@@ -201,10 +214,26 @@ LETTER_NAMES = dict(
         strict=True,
     )
 )
+# Nom d'une lettre épelée, en phonèmes (`spell`). Écrit en texte, Piper perdait des lettres : le T de
+# « R-T-B » (`ˈɛʁbˈe`) et de « A-T-C » (`asˈe`), le E de « V-E-A-F » (`ə`), le I de « I-L-S » (`j`).
+# Phonèmes d'espeak pour le nom de chaque lettre ; E est « euh » (`ø`, choix de David : « vé euh ah èffe »).
+# UHF, VHF et QNH reçoivent les mêmes phonèmes qu'avant (`ˈyˈaʃˈɛf`), validés à l'écoute.
+LETTER_PHONEMES = dict(
+    zip(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        (
+            *("ˈa", "bˈe", "sˈe", "dˈe", "ˈø", "ˈɛf", "ʒˈe", "ˈaʃ", "ˈi", "ʒˈi", "kˈa", "ˈɛl", "ˈɛm"),
+            *("ˈɛn", "ˈo", "pˈe", "kˈy", "ˈɛʁ", "ˈɛs", "tˈe", "ˈy", "vˈe", "dˈubləvˈe", "ˈiks", "iɡʁˈɛk"),
+            "zˈɛd",
+        ),
+        strict=True,
+    )
+)
 # Un entier, avec le tiret qui le colle à un mot : Enfield 1-1, 1-ALPHA (le tiret disparaît).
 _INTEGER_RE = re.compile(r"(?:(?<=[^\W\d_])-)?(\d+)(?:-(?=\w))?")
 _WORD_BEFORE_RE = re.compile(r"([^\W\d_]+)\W*$")
-_WORD_AFTER_RE = re.compile(r"^[^\S\n]*([^\W\d_]+)")
+# Un bloc de phonèmes du lexique compte comme un mot : « 1 FAC » → « un [[ fˈakk ]] ».
+_WORD_AFTER_RE = re.compile(r"^[^\S\n]*(?:\[\[ )?([^\W\d_]+)")
 _LETTERS_BEFORE_RE = re.compile(r"([^\W\d_]+)-?$")
 _SIGLE_RE = re.compile(r"(?<![\w.])[A-Z]{2,5}(?![\w])")
 _SPACES_RE = re.compile(r"[ \t]{2,}")
@@ -435,13 +464,17 @@ def pronounceable(sigle: str) -> bool:
 
 
 def spell(sigle: str) -> str:
-    """Sigle épelé pour Piper : « V-E-A-F ».
-
-    Graphie choisie à l'oreille par David le 2026-12-07 avec fr_FR-siwis-medium (`docs/API.md`, « Parler
-    radio ») : avec des tirets, « UHF » et « VHF » sont parfaits. Les points (« V.E.A.F ») et les noms de
-    lettres ont été rejetés ; avec des espaces, la voix marque des pauses (« VH … F »).
+    """Sigle épelé pour Piper : un bloc de phonèmes, le nom de chaque lettre (`LETTER_PHONEMES`) à la
+    suite, sans espace : « VEAF » → `[[ vˈeˈøˈaˈɛf ]]`. Chaque lettre est dite, aucune n'est lue à la
+    française (`docs/API.md`, « Parler radio »). Les tests l'écrivent « V-E-A-F », la graphie d'avant.
     """
-    return "-".join(sigle)
+    return f"[[ {''.join(LETTER_PHONEMES[letter] for letter in sigle)} ]]"
+
+
+def said_as_word(sigle: str) -> str:
+    """Un sigle dit comme un mot, S final redoublé : lu à la française, un S final est muet (« CAS » :
+    `sˈa`, « ATIS » : `atˈi`) ; « CASS » donne `kˈas`, « ATISS » `atˈis`, « AWACSS » `awˈaks`."""
+    return f"{sigle}S" if sigle.endswith("S") else sigle
 
 
 @dataclass(frozen=True)
@@ -473,10 +506,10 @@ class RadioSpeech:
     def sigle(self, sigle: str) -> str:
         """Un sigle (2 à 5 majuscules) tel qu'il se dit : comme un mot, ou épelé."""
         if sigle in self.words:
-            return sigle
+            return said_as_word(sigle)
         if sigle in self.spelled or not pronounceable(sigle):
             return spell(sigle)
-        return sigle
+        return said_as_word(sigle)
 
     @staticmethod
     def applies_to(voice: str) -> bool:

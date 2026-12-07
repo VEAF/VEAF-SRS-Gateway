@@ -12,7 +12,7 @@ import pytest
 from conftest import tone
 
 from srs_gateway.protocol import SAMPLE_RATE
-from srs_gateway.radio_speech import FIVE, Pause, RadioSpeech
+from srs_gateway.radio_speech import FIVE, Pause, RadioSpeech, spell
 from srs_gateway.tts import PcmCache, TtsEngine, VoiceError, trim_silence
 
 VOICES_DIR = Path(os.environ.get("SRS_GATEWAY_VOICES_DIR", "voices"))
@@ -129,7 +129,7 @@ async def test_piper_receives_the_radio_text(fake_engine):
     await engine.synthesize("Ici VEAF sur 251.000", FR)
     await engine.synthesize("Ici VEAF sur 251.000", EN)
     assert said == [
-        (FR, f"Ici V-E-A-F sur deux {FIVE} unité décimale zéro"),  # le 5 en phonèmes
+        (FR, f"Ici {spell('VEAF')} sur deux {FIVE} unité décimale zéro"),  # en phonèmes
         (EN, "Ici VEAF sur 251.000"),  # voix anglaise : texte inchangé
     ]
 
@@ -137,7 +137,7 @@ async def test_piper_receives_the_radio_text(fake_engine):
 async def test_cache_key_is_the_spoken_text(fake_engine):
     engine, said = fake_engine
     await engine.synthesize("VEAF", FR)
-    assert engine.cache.get(PcmCache.key(FR, "V-E-A-F")) is not None
+    assert engine.cache.get(PcmCache.key(FR, spell("VEAF"))) is not None
     assert (
         engine.cache.get(PcmCache.key(FR, "VEAF")) is None
     )  # un ancien rendu de « VEAF » n'est pas resservi
@@ -150,7 +150,7 @@ async def test_rule_change_is_not_served_from_cache(fake_engine):
     await engine.synthesize("QNH", FR)
     engine.speech = RadioSpeech.create(words=["QNH"])
     await engine.synthesize("QNH", FR)
-    assert [t for _, t in said] == ["Q-N-H", "QNH"]
+    assert [t for _, t in said] == [spell("QNH"), "QNH"]
 
 
 def test_trim_silence():

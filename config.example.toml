@@ -96,7 +96,7 @@ words = [
     "HOT", "COLD", "BEAM", "DRAG", "CAP",
 ]
 # Toujours épelés, même s'ils se prononcent selon le critère :
-spelled = ["VEAF", "ILS", "ONU", "VOR", "INS"]
+spelled = ["VEAF", "ILS", "ONU", "VOR", "INS", "AIM"]
 # Coordonnées dites lentement, pour laisser au pilote le temps de noter (secondes ; 0 = pas de silence) :
 pause_symbol = 0.25     # entre deux symboles d'un même groupe (« trois », « zéro »)
 pause_group = 0.375     # entre deux groupes (« Nord », « trois zéro degrés », « trois trois minutes »…)
@@ -106,8 +106,14 @@ pause_lat_lon = 0.75    # entre la latitude et la longitude
 # Une section ici remplace le lexique par défaut en entier.
 [speech.lexicon]
 JTAC = "jitac"
-AAA = "triple A"
+AAA = "triple, A"       # la virgule sépare le « A », sinon « tripla »
 MANPADS = "manpad"
+JDAM = "jidam"
+HUD = "heud"
+SAR = "sizar"
+CSAR = "sizar"
+FAC = "[[ fˈakk ]]"     # en phonèmes, consonne finale doublée : la voix l'affaiblit (« fa »)
+HARM = "[[ ˈaʁmm ]]"    # idem (« ahreuh »)
 "p'tit" = "ptit"        # sinon Piper dit « pitit », et épelle « pt'it » (« pé té i »)
 "p'tits" = "ptits"
 "pt'it" = "ptit"

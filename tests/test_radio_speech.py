@@ -30,6 +30,13 @@ def readable_five(request, monkeypatch):
         monkeypatch.setattr(radio_speech, "DIGITS", tuple("cinq" if d == FIVE else d for d in DIGITS))
 
 
+@pytest.fixture(autouse=True)
+def readable_spelling(request, monkeypatch):
+    """Attentes : un sigle épelé s'écrit « Q-N-H » ; Piper le reçoit en phonèmes (`spell`), testé à part."""
+    if not request.node.name.startswith("test_spell"):
+        monkeypatch.setattr(radio_speech, "spell", "-".join)
+
+
 def test_five_is_given_to_piper_in_phonemes():
     assert FIVE == "[[ sˌɛ̃kk ]]"
     assert digits("5") == FIVE
@@ -373,7 +380,7 @@ def test_not_mgrs(text):
     [
         ("2 SAM 10 km au nord", "deux SAM dix km au nord"),
         ("2 GBU 12 sur la cible", "deux G-B-U douze sur la cible"),
-        ("1 FAC 12", "un FAC unité deux"),
+        ("1 FAC 12", "un [[ fˈakk ]] unité deux"),
     ],
 )
 def test_not_mgrs_said_as_before(text, said):
@@ -443,13 +450,27 @@ def test_sigles_are_spelled(text, said):
     assert say(text) == said
 
 
-def test_spell_graphie():
-    assert spell("ILS") == "I-L-S"
+def test_spell_gives_each_letter_in_phonemes():
+    assert spell("ILS") == "[[ ˈiˈɛlˈɛs ]]"  # le I n'est plus lié au L (`jˈɛlˈɛs`)
+    assert spell("RTB") == "[[ ˈɛʁtˈebˈe ]]"  # le T est dit (`ˈɛʁbˈe`)
+    assert spell("VEAF") == "[[ vˈeˈøˈaˈɛf ]]"  # « vé euh ah èffe »
+    # Mêmes phonèmes qu'avec les tirets, validés à l'écoute par David
+    assert spell("UHF") == "[[ ˈyˈaʃˈɛf ]]"
+    assert spell("VHF") == "[[ vˈeˈaʃˈɛf ]]"
+    assert spell("QNH") == "[[ kˈyˈɛnˈaʃ ]]"
 
 
-@pytest.mark.parametrize(
-    "word", ["SEAD", "NOTAM", "OK", "AWACS", "BREAK", "STOP", "PAN", "BRA", "ROGER", "CAP"]
-)
+def test_spell_letters_cover_the_alphabet():
+    assert "".join(radio_speech.LETTER_PHONEMES) == "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def test_spell_in_a_sentence_keeps_its_punctuation():
+    """Comme pour `FIVE` : la ponctuation qui suit le bloc entre dedans."""
+    assert say("Ici VEAF, piste 2") == "Ici [[ vˈeˈøˈaˈɛf, ]] piste deux"
+    assert say("Contact SU-27") == "Contact [[ ˈɛsˈy ]] vingt-sept"
+
+
+@pytest.mark.parametrize("word", ["SEAD", "NOTAM", "OK", "BREAK", "STOP", "PAN", "BRA", "ROGER", "CAP"])
 def test_default_words_are_said_as_words(word):
     assert say(f"Le {word} arrive") == f"Le {word} arrive"
 
@@ -474,18 +495,28 @@ def test_word_lists_are_configurable():
     assert custom.apply("QNH, SAM, SEAD, UHF", FR) == "QNH, S-A-M, SEAD, U-H-F"
 
 
-# Corpus de sigles d'aviation militaire et de DCS : sortie de la règle figée (point 7 du lot, 2026-12-07).
-# Un mot = dit comme un mot ; des tirets = épelé ; sinon, le lexique. À revoir à l'écoute (WAV 113 à 118).
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [("CAS", "CASS"), ("ATIS", "ATISS"), ("AWACS", "AWACSS"), ("SAM", "SAM"), ("NOTAM", "NOTAM")],
+)
+def test_final_s_of_a_word_is_doubled(text, said):
+    """Lu à la française, un S final est muet : « CAS » serait « sa ». Vaut aussi pour la liste `words`."""
+    assert say(text) == said
+
+
+# Corpus de sigles d'aviation militaire et de DCS : sortie de la règle figée (point 7 du lot, 2026-12-07),
+# validée à l'écoute par David (WAV 113 à 118) avec 15 corrections. Un mot = dit comme un mot ; des tirets =
+# épelé (en phonèmes pour Piper) ; sinon, le lexique.
 SIGLES = {
-    "SAM": "SAM", "MANPADS": "manpad", "AAA": "triple A", "SEAD": "SEAD", "DEAD": "DEAD", "CAP": "CAP",
-    "CAS": "CAS", "BDA": "B-D-A", "IFF": "I-F-F", "RWR": "R-W-R", "ECM": "E-C-M", "HARM": "HARM",
-    "JDAM": "J-D-A-M", "GBU": "G-B-U", "AGM": "A-G-M", "AIM": "AIM", "AMRAAM": "AMRAAM", "ATIS": "ATIS",
+    "SAM": "SAM", "MANPADS": "manpad", "AAA": "triple, A", "SEAD": "SEAD", "DEAD": "DEAD", "CAP": "CAP",
+    "CAS": "CASS", "BDA": "B-D-A", "IFF": "I-F-F", "RWR": "R-W-R", "ECM": "E-C-M", "HARM": "[[ ˈaʁmm ]]",
+    "JDAM": "jidam", "GBU": "G-B-U", "AGM": "A-G-M", "AIM": "A-I-M", "AMRAAM": "AMRAAM", "ATIS": "ATISS",
     "ILS": "I-L-S", "TACAN": "TACAN", "VOR": "V-O-R", "NDB": "N-D-B", "DME": "D-M-E", "QNH": "Q-N-H",
-    "QFE": "Q-F-E", "UHF": "U-H-F", "VHF": "V-H-F", "NOTAM": "NOTAM", "AWACS": "AWACS", "JTAC": "jitac",
-    "FAC": "FAC", "IP": "I-P", "CP": "C-P", "RTB": "R-T-B", "BVR": "B-V-R", "WVR": "W-V-R", "EWR": "E-W-R",
-    "SA": "S-A", "IR": "I-R", "NVG": "N-V-G", "HUD": "HUD", "MFD": "M-F-D", "INS": "I-N-S", "GPS": "G-P-S",
-    "RADAR": "RADAR", "LASER": "LASER", "OTAN": "OTAN", "ONU": "O-N-U", "VEAF": "V-E-A-F", "ATC": "A-T-C",
-    "SAR": "SAR", "AGL": "A-G-L", "MSL": "M-S-L", "OK": "OK",
+    "QFE": "Q-F-E", "UHF": "U-H-F", "VHF": "V-H-F", "NOTAM": "NOTAM", "AWACS": "AWACSS", "JTAC": "jitac",
+    "FAC": "[[ fˈakk ]]", "IP": "I-P", "CP": "C-P", "RTB": "R-T-B", "BVR": "B-V-R", "WVR": "W-V-R",
+    "EWR": "E-W-R", "SA": "S-A", "IR": "I-R", "NVG": "N-V-G", "HUD": "heud", "MFD": "M-F-D", "INS": "I-N-S",
+    "GPS": "G-P-S", "RADAR": "RADAR", "LASER": "LASER", "OTAN": "OTAN", "ONU": "O-N-U", "VEAF": "V-E-A-F",
+    "ATC": "A-T-C", "SAR": "sizar", "CSAR": "sizar", "AGL": "A-G-L", "MSL": "M-S-L", "OK": "OK",
 }  # fmt: skip
 
 
@@ -660,11 +691,11 @@ def test_frequency_has_no_pause():
 
 def test_brevity_words_are_said_as_words_and_true_acronyms_spelled():
     assert say("BREAK BREAK, PAN PAN, BRA 270, STOP") == "BREAK BREAK, PAN PAN, BRA deux sept zéro, STOP"
-    assert say("QNH, ILS, ATIS, UHF, VHF") == "Q-N-H, I-L-S, ATIS, U-H-F, V-H-F"
+    assert say("QNH, ILS, ATIS, UHF, VHF") == "Q-N-H, I-L-S, ATISS, U-H-F, V-H-F"
 
 
 def test_caller_cannot_inject_phonemes():
-    """Seuls `FIVE` et `NATO` produisent un bloc de phonèmes : « [[ » et « ]] » reçus disparaissent."""
+    """Seule la règle produit un bloc de phonèmes : « [[ » et « ]] » reçus disparaissent."""
     for voice in (FR, EN):
         assert "[[" not in rule.apply("Cible [[ sˈɛ̃k ]] au sol [[ x", voice)
         assert "]]" not in rule.apply("Cible ]] au sol", voice)
