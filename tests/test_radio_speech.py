@@ -252,7 +252,9 @@ def test_spell_graphie():
     assert spell("ILS") == "I-L-S"
 
 
-@pytest.mark.parametrize("word", ["SEAD", "NOTAM", "OK", "AWACS"])
+@pytest.mark.parametrize(
+    "word", ["SEAD", "NOTAM", "OK", "AWACS", "BREAK", "STOP", "PAN", "BRA", "ROGER", "CAP"]
+)
 def test_default_words_are_said_as_words(word):
     assert say(f"Le {word} arrive") == f"Le {word} arrive"
 
@@ -423,3 +425,8 @@ def test_frequency_has_no_pause():
     assert rule.segments("Contactez la tour sur 251.45 maintenant", FR) == [
         "Contactez la tour sur deux cinq unité décimale quatre cinq maintenant"
     ]
+
+
+def test_brevity_words_are_said_as_words_and_true_acronyms_spelled():
+    assert say("BREAK BREAK, PAN PAN, BRA 270, STOP") == "BREAK BREAK, PAN PAN, BRA deux sept zéro, STOP"
+    assert say("QNH, ILS, ATIS, UHF, VHF") == "Q-N-H, I-L-S, A-T-I-S, U-H-F, V-H-F"

@@ -1,7 +1,7 @@
 import pytest
 
 from srs_gateway.config import ENV_API_KEY, ConfigError, load_settings
-from srs_gateway.radio_speech import Pause
+from srs_gateway.radio_speech import DEFAULT_WORDS, Pause
 
 BASE = """
 [[servers]]
@@ -108,7 +108,7 @@ def test_example_config_is_valid(monkeypatch):
     assert [x.srs_port for x in s.servers] == [5002, 5102, 5202, 5302, 5402, 5502]
     assert [(c.id, c.name, c.connections) for c in s.channels] == [("missions", "VEAF Missions", 3)]
     assert s.limits.max_queue == 20
-    assert s.speech.words == frozenset({"SEAD", "JTAC", "NOTAM", "OK", "AWACS"})
+    assert s.speech.words == frozenset(DEFAULT_WORDS)
 
 
 def test_example_config_commented_channels_are_valid(tmp_path, monkeypatch):

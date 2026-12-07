@@ -160,7 +160,7 @@ Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), 
 | `F-16`, `F16`, `Enfield 1-1`, `Enfield 11` | « F unité six », « Enfield unité unité » : un code ou un indicatif | règle des nombres |
 | `3 bandits`, `1 cible` | « trois bandits », « une cible » : suivi d'un mot, on compte quelque chose | règle des nombres |
 | `VHF`, `UHF` | épelés, lettres reliées par des tirets : `V-H-F` | manuel §1-C2 et §1-D |
-| `SEAD`, `NOTAM`, `OK`, `AWACS` | comme un mot | liste `speech.words` |
+| `SEAD`, `NOTAM`, `OK`, `AWACS` ; `BREAK`, `STOP`, `PAN`, `ROGER`, `BRA`, `BOGEY`… | comme un mot : sigles qui se prononcent, mots de procédure radio et de brevity | liste `speech.words` |
 | `JTAC` | « jitac » (sinon Piper dit « jeutac ») | lexique par défaut, choisi à l'oreille par David |
 
 Ce que le manuel ne tranche pas, décidé ici :
@@ -199,7 +199,7 @@ Les fréquences et les autres nombres n'ont pas de silence.
 
 `[speech]` dans la configuration :
 
-- `words` : sigles dits comme un mot. La liste du fichier remplace celle par défaut (`SEAD`, `JTAC`, `NOTAM`, `OK`, `AWACS`).
+- `words` : sigles dits comme un mot. La liste du fichier remplace celle par défaut : `SEAD`, `JTAC`, `NOTAM`, `OK`, `AWACS`, `BREAK`, `STOP`, `PAN`, `ROGER`, `WILCO`, `COPY`, `CHECK`, `CLEAR`, `ABORT`, `HOLD`, `BRA`, `BOGEY`, `CLEAN`, `FENCE`, `ANGEL`, `TALLY`, `BLIND`, `BINGO`, `JOKER`, `MERGE`, `SPIKE`, `NAKED`, `GROUP`, `LEAD`, `TRAIL`, `HOT`, `COLD`, `BEAM`, `DRAG`, `CAP`. Un mot de 6 lettres ou plus n'est jamais épelé, il n'a pas besoin d'y être (`MAYDAY`, `SPLASH`).
 - `pause_symbol`, `pause_group`, `pause_lat_lon` : les silences d'une coordonnée, en secondes, de 0 à 10.
 - `[speech.lexicon]` : remplacements mot pour mot, appliqués avant la règle, pour imposer une prononciation. Par défaut : `JTAC = "jitac"`. Une section dans le fichier remplace ce défaut en entier. Le texte de remplacement passe ensuite par la règle.
 

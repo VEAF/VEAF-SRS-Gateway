@@ -51,7 +51,14 @@ _AROUND_PAUSE_RE = re.compile(" ?([\x01\x02\x03]) ?")
 DIGITS = ("zéro", "unité", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf")
 
 # Sigles dits comme un mot : SEAD et JTAC (décision de David), NOTAM (manuel §1-D), OK et AWACS (usage).
-DEFAULT_WORDS = ("SEAD", "JTAC", "NOTAM", "OK", "AWACS")
+# Mots en majuscules dits comme un mot : sigles qui se prononcent, mots de procédure radio et de brevity
+# (2 à 5 lettres ; au-delà, un mot en capitales n'est jamais épelé). Les autres sigles sont épelés.
+DEFAULT_WORDS = (
+    *("SEAD", "JTAC", "NOTAM", "OK", "AWACS"),
+    *("BREAK", "STOP", "PAN", "ROGER", "WILCO", "COPY", "CHECK", "CLEAR", "ABORT", "HOLD"),
+    *("BRA", "BOGEY", "CLEAN", "FENCE", "ANGEL", "TALLY", "BLIND", "BINGO", "JOKER", "MERGE"),
+    *("SPIKE", "NAKED", "GROUP", "LEAD", "TRAIL", "HOT", "COLD", "BEAM", "DRAG", "CAP"),
+)
 
 # Remplacements par défaut, choisis à l'oreille par David (2026-12-07) : Piper dit « jeutac » sinon.
 DEFAULT_LEXICON = {"JTAC": "jitac"}

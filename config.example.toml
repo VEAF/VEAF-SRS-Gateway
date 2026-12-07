@@ -73,7 +73,13 @@ max_queue = 20                # messages en attente ou en cours, par canal et pa
 
 # Règle « parler radio » (voix françaises seulement) : voir docs/API.md, « Parler radio ».
 [speech]
-words = ["SEAD", "JTAC", "NOTAM", "OK", "AWACS"]   # sigles dits comme un mot ; les autres (2 à 5 majuscules) sont épelés
+# Mots en majuscules (2 à 5 lettres) dits comme un mot ; les autres sont épelés (QNH, ILS, UHF…).
+words = [
+    "SEAD", "JTAC", "NOTAM", "OK", "AWACS", "BREAK", "STOP", "PAN", "ROGER", "WILCO",
+    "COPY", "CHECK", "CLEAR", "ABORT", "HOLD", "BRA", "BOGEY", "CLEAN", "FENCE", "ANGEL",
+    "TALLY", "BLIND", "BINGO", "JOKER", "MERGE", "SPIKE", "NAKED", "GROUP", "LEAD", "TRAIL",
+    "HOT", "COLD", "BEAM", "DRAG", "CAP",
+]
 # Coordonnées dites lentement, pour laisser au pilote le temps de noter (secondes ; 0 = pas de silence) :
 pause_symbol = 0.25     # entre deux symboles d'un même groupe (« trois », « zéro »)
 pause_group = 0.375     # entre deux groupes (« Nord », « trois zéro degrés », « trois trois minutes »…)
