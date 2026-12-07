@@ -19,9 +19,9 @@ https://www.sia.aviation-civile.gouv.fr/pub/media/reglementation/file/p/h/phrase
   long encore entre la latitude et la longitude (décision de David du 2026-12-07).
 - Un nombre suivi de « € », « $ » ou « % » (collé ou non) est une quantité, et le symbole se dit en
   mots : « 500€ » → « cinq cents euros », « 50 % » → « cinquante pour cent ».
-- Désignation d'avion ou de système (1 à 3 lettres, un tiret, un nombre) : les lettres, puis le nombre
-  en mots (décision de David du 2026-12-07) : « A-10 » → « ah dix », « F-16 » → « èf seize », « SA-6 » →
-  « S-A six ». Une lettre majuscule seule se dit par son nom.
+- Désignation d'avion ou de système (1 à 3 majuscules, ou un préfixe russe connu, un tiret, un nombre) :
+  les lettres, puis le nombre en mots (décision de David du 2026-12-07) : « A-10 » → « ah dix »,
+  « F-16 » → « èf seize », « SA-6 » → « S-A six ». Une lettre majuscule seule se dit par son nom.
 - Coordonnées MGRS (« 36 S XA 79153 42692 ») : la zone en mots, la bande et le carré en alphabet OTAN,
   easting et northing chiffre par chiffre, avec les silences d'une coordonnée (décision de David du
   2026-12-07) : « trente-six Sierra · X-ray · Alpha · sept · neuf · unité · cinq · trois · quatre … ».
@@ -171,9 +171,11 @@ _THOUSANDS_SEP_RE = re.compile(r"[ \u00a0\u202f]")
 # Symbole → (singulier, pluriel, sous-unité au singulier, au pluriel)
 _CURRENCIES = {"€": ("euro", "euros", "centime", "centimes"), "$": ("dollar", "dollars", "cent", "cents")}
 _DECIMAL_RE = re.compile(r"(?<![\d.,])(\d+)[.,](\d+)(?![\d]|[.,]\d)")
-# Désignation d'avion ou de système : A-10, F-16, B-52, MiG-29, Su-27, SA-6. Une première majuscule, au plus
-# trois lettres, un tiret, un nombre ; pas un indicatif (« Enfield 1-1 » : un nombre avant le tiret).
-_DESIGNATION_RE = re.compile(r"(?<![\w-])([A-Z][A-Za-z]{0,2})-(\d+)(?!\d|[.,]\d)")
+# Désignation d'avion ou de système : A-10, F-16, B-52, SA-6, KJ-2000 (1 à 3 majuscules), MiG-29, Su-27,
+# Mi-24, Ka-50, Tu-22, Il-76, Yak-52, An-26, Be-12 (préfixes en casse mêlée, liste fermée : « Uzi-1 » n'en est
+# pas une), un tiret, un nombre. Pas un indicatif (« Enfield 1-1 » : un nombre avant le tiret).
+DESIGNATION_PREFIXES = ("MiG", "Su", "Mi", "Ka", "Tu", "Il", "Yak", "An", "Be")
+_DESIGNATION_RE = re.compile(rf"(?<![\w-])([A-Z]{{1,3}}|{'|'.join(DESIGNATION_PREFIXES)})-(\d+)(?!\d|[.,]\d)")
 # Nom d'une lettre majuscule dite seule. Seul, « a » est lu comme le verbe, « e » muet, « s » perdu :
 # « ah », « euh », « èss » (deuxième série d'écoute, 2026-12-07).
 LETTER_NAMES = dict(
@@ -360,8 +362,8 @@ def designation(m: re.Match) -> str:
     """« A-10 » → « ah dix », « F-16 » → « èf seize », « MiG-29 » → « Mig vingt-neuf ».
 
     Une lettre seule se dit par son nom ; des majuscules (« SA ») restent un sigle, épelé ensuite ; un
-    nom en casse mêlée se lit comme un mot, en minuscules après la première lettre (« MiG » : Piper dit
-    « mi jé »).
+    préfixe en casse mêlée (`DESIGNATION_PREFIXES`) se lit comme un mot, en minuscules après la première
+    lettre (« MiG » : Piper dit « mi jé »).
     """
     letters, number = m.groups()
     if len(letters) == 1:

@@ -296,6 +296,9 @@ def test_hyphen_between_letters_and_numbers():
         ("deux F-15 en CAP", "deux èf quinze en CAP"),
         ("E-3, KC-135", "euh trois, K-C cent trente-cinq"),
         ("Enfield 1-1", "Enfield unité unité"),  # un indicatif : nombre-tiret-nombre, inchangé
+        ("Uzi-1", "Uzi unité"),  # casse mêlée hors de la liste des préfixes : pas une désignation
+        ("Mi-24, Ka-50, Il-76", "Mi vingt-quatre, Ka cinquante, Il soixante-seize"),
+        ("KJ-2000", "K-J deux mille"),
         ("F16", "F unité six"),  # sans tiret : un code
         ("porte-avions", "porte-avions"),
         ("ABCD-12", "A-B-C-D unité deux"),  # 4 lettres : pas une désignation
