@@ -189,7 +189,7 @@ Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), 
 | `AAA`, `MANPADS`, `JDAM`, `HUD`, `SAR`, `CSAR` | « triple, A » (la virgule sépare le A, sinon « tripla »), « manpad », « jidam », « heud », « sizar », « sizar » | lexique par défaut ; corrections de David à l'écoute du corpus (2026-12-07) |
 | `FAC`, `HARM` | `[[ fˈakk ]]`, `[[ ˈaʁmm ]]` : en phonèmes, consonne finale doublée. Les phonèmes d'espeak étaient justes, mais la voix affaiblissait la consonne (« fa », « ahreuh ») ; même remède que pour le k de « cinq » | lexique par défaut ; écoute de David (2026-12-07) |
 | `AWACS` | `[[ ˈaˈuˈaks ]]`, « a-ou-akss » : la voix avalait le w de `awˈaks` (« ahacs ») ; un u accentué le remplace | lexique par défaut ; WAV 124, choisi parmi 119 à 124 (2026-12-07) |
-| `ONU` | `[[ ˈoʔˈɛnʔˈy ]]`, « o-èn-u » : épelé, ses voyelles se liaient (« oh nue ») ; un coup de glotte avant chaque lettre qui commence par une voyelle en fait trois syllabes | lexique par défaut ; WAV 128, choisi parmi 125 à 129 (2026-12-07) |
+| `ONU` | `[[ ˈo ˈɛn ˈy ]]`, « o-èn-u » : épelé, ses voyelles se liaient (« oh nue ») ; une espace entre les lettres, dans le bloc, les sépare | lexique par défaut ; WAV 126, choisi à l'écoute par David parmi 125 à 129 (2026-12-07) |
 | `JTAC` | « jitac » (sinon Piper dit « jeutac ») | lexique par défaut, choisi à l'oreille par David |
 | `p'tit`, `p'tits`, `pt'it`, `pt'its` (apostrophe droite ou typographique) | écrits « ptit », « ptits » pour Piper, qui les dit « pti » ; sinon il dit « pitit » ou épelle « pé té i » | lexique par défaut (2026-12-07) |
 

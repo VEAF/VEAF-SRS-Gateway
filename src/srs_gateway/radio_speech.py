@@ -105,8 +105,7 @@ DEFAULT_SPELLED = ("VEAF", "ILS", "ONU", "VOR", "INS", "AIM")
 # elle est doublée, comme le k de `FIVE`. AAA : la virgule sépare « triple » du « A » (sinon « tripla »).
 # AWACS : la voix avalait le w (« ahacs ») ; un u accentué en fait trois syllabes, « a-ou-akss » (WAV 124,
 # deuxième écoute du 2026-12-07 ; variantes 119 à 123). ONU : épelé, les voyelles se liaient (« oh nue ») ;
-# un coup de glotte `ʔ` avant chaque lettre qui commence par une voyelle donne trois syllabes dans 5 synthèses
-# sur 5 (WAV 128 ; variantes 125 à 129).
+# une espace entre les lettres, dans le bloc, les sépare (WAV 126, choix de David ; variantes 125 à 129).
 _SIGLE_LEXICON = {
     "AAA": "triple, A",
     "MANPADS": "manpad",
@@ -117,7 +116,7 @@ _SIGLE_LEXICON = {
     "FAC": "[[ fˈakk ]]",
     "HARM": "[[ ˈaʁmm ]]",
     "AWACS": "[[ ˈaˈuˈaks ]]",
-    "ONU": "[[ ˈoʔˈɛnʔˈy ]]",
+    "ONU": "[[ ˈo ˈɛn ˈy ]]",
 }
 DEFAULT_LEXICON = {"JTAC": "jitac", **_SIGLE_LEXICON, **_ELISIONS}
 

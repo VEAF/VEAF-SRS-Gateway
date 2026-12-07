@@ -581,7 +581,7 @@ SIGLES = {
     "JTAC": "jitac", "FAC": "[[ fˈakk ]]", "IP": "I-P", "CP": "C-P", "RTB": "R-T-B", "BVR": "B-V-R",
     "WVR": "W-V-R", "EWR": "E-W-R", "SA": "S-A", "IR": "I-R", "NVG": "N-V-G", "HUD": "heud", "MFD": "M-F-D",
     "INS": "I-N-S", "GPS": "G-P-S", "RADAR": "RADAR", "LASER": "LASER", "OTAN": "OTAN",
-    "ONU": "[[ ˈoʔˈɛnʔˈy ]]", "VEAF": "V-E-A-F", "ATC": "A-T-C", "SAR": "sizar", "CSAR": "sizar",
+    "ONU": "[[ ˈo ˈɛn ˈy ]]", "VEAF": "V-E-A-F", "ATC": "A-T-C", "SAR": "sizar", "CSAR": "sizar",
     "AGL": "A-G-L", "MSL": "M-S-L", "OK": "OK",
 }  # fmt: skip
 
