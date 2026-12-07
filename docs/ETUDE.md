@@ -610,7 +610,7 @@ Constats utiles pour l'étape (c) :
    Le client web doit donc fixer `bitrate: 24000` : Firefox le respecte (26 kbit/s mesurés) et repasse alors en partie en SILK, comme Chromium.
 6. Dans Firefox, un `AudioContext` à 16 kHz accepte directement la source micro : pas de rééchantillonnage à écrire.
 
-Verdicts de Chrome, Edge, Safari macOS et Safari iPhone, : à venir, recopiés par David depuis le bloc « à copier » de la page.
+Verdicts de Chrome, Edge, Safari macOS et Safari iPhone : à venir, recopiés par David depuis le bloc « à copier » de la page.
 
 #### Repli si Opus manque dans un navigateur
 
