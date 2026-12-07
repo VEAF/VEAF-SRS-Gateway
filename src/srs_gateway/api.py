@@ -23,7 +23,7 @@ from .gateway import Gateway, ServerLink
 from .protocol import Modulation, Position
 from .transmitter import Message, QueueFull
 from .tts import VoiceError
-from .web import DISCONNECTED, WebError, run_session
+from .web import DISCONNECTED, WebError, read_ticket, run_session
 
 log = logging.getLogger(__name__)
 
@@ -370,10 +370,12 @@ def create_app(gateway: Gateway) -> FastAPI:
         }
 
     @app.websocket("/web/ws")
-    async def web_socket(websocket: WebSocket, ticket: str | None = None):
+    async def web_socket(websocket: WebSocket):
         # Accepter d'abord : un refus avant l'acceptation n'arrive au navigateur que comme un 403 sans raison.
+        # Le ticket vient dans le premier message, pas dans l'URL : les relais HTTP journalisent les URL.
         await websocket.accept()
         try:
+            ticket = await read_ticket(websocket.receive, web.auth_timeout_s)
             session = await web.open(ticket, websocket)
         except WebError as e:
             log.info("Client web refusé : %s", e)

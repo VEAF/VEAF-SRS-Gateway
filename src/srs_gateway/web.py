@@ -59,7 +59,11 @@ CLOSE_UNAVAILABLE = 4503  # client web coupé, serveur inconnu ou sans réceptio
 CLOSE_REPLACED = 4409  # le même utilisateur a ouvert une autre session
 CLOSE_KICKED = 4410  # coupé par le site (ban radio)
 CLOSE_PROTOCOL = 4400  # message illisible
+CLOSE_EXPIRED = 4408  # durée maximale de session atteinte : le navigateur redemande un ticket
 CLOSE_SHUTDOWN = 1001
+
+# Le ticket arrive dans le premier message du WebSocket, jamais dans l'URL (journaux des relais HTTP).
+AUTH_TIMEOUT_S = 5.0
 
 TX_GAP_S = 0.3  # silence montant qui termine une émission (comme la fermeture d'une transmission)
 TX_BURST = 10  # trames d'avance tolérées au-delà de 25 par seconde (à-coups du réseau)
@@ -273,6 +277,7 @@ class WebSession:
                 "guard_frequencies_mhz": list(self.config.guard_frequencies_mhz),
                 "max_radios": self.config.max_radios,
                 "max_tx_s": self.config.max_tx_s,
+                "max_session_s": self.config.max_session_s,
                 "tx_per_minute": self.ticket.tx_per_minute,
                 "connected": self.receiver.connected,
             }
@@ -548,6 +553,7 @@ class WebHub:
     max_name_chars: int = 64
     declare_delay_s: float = 0.5
     redeclare_min_s: float = REDECLARE_MIN_S
+    auth_timeout_s: float = AUTH_TIMEOUT_S
     tickets: TicketStore = field(init=False)
     sessions: dict[str, WebSession] = field(init=False, default_factory=dict)  # utilisateur → session
 
@@ -661,6 +667,25 @@ class WebHub:
         return sum(srs_port is None or s.ticket.srs_port == srs_port for s in self.sessions.values())
 
 
+async def read_ticket(receive: Callable[[], Awaitable[dict]], delay_s: float) -> str:
+    """Premier message du navigateur : `{"type": "auth", "ticket": "…"}`, dans les `delay_s` secondes."""
+    refused = WebError(401, "ticket attendu dans le premier message", CLOSE_TICKET)
+    try:
+        msg = await asyncio.wait_for(receive(), delay_s)
+    except TimeoutError:
+        raise refused from None
+    if msg.get("type") != "websocket.receive" or msg.get("text") is None:
+        raise refused
+    try:
+        data = json.loads(msg["text"])
+    except ValueError:
+        raise refused from None
+    token = data.get("ticket") if isinstance(data, dict) and data.get("type") == "auth" else None
+    if not isinstance(token, str) or not token:
+        raise refused
+    return token
+
+
 async def run_session(
     hub: WebHub,
     session: WebSession,
@@ -683,7 +708,16 @@ async def run_session(
             await asyncio.sleep(0.1)
             session.check_tx_end()
 
-    tasks = [asyncio.create_task(t) for t in (reader(), session.pump(), tx_watch())]
+    async def expiry() -> None:
+        # Le droit n'est vérifié qu'au ticket : une session a une durée maximale, puis le navigateur
+        # redemande un ticket au site. On laisse finir l'émission en cours (`max_tx_s` au plus).
+        await asyncio.sleep(hub.config.max_session_s)
+        while session._tx is not None:  # noqa: ASYNC110 (fin d'émission sans événement)
+            await asyncio.sleep(0.2)
+        log.info("Client web %s : durée maximale de session atteinte", session.callsign)
+        raise WebError(401, "session expirée : reconnexion avec un nouveau ticket", CLOSE_EXPIRED)
+
+    tasks = [asyncio.create_task(t) for t in (reader(), session.pump(), tx_watch(), expiry())]
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:

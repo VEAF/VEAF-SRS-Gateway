@@ -259,3 +259,13 @@ def test_reception_invalid(tmp_path, monkeypatch, extra):
     monkeypatch.setenv(ENV_API_KEY, KEY)
     with pytest.raises(ConfigError):
         load_settings(write(tmp_path, BASE + extra))
+
+
+def test_web_defaults_and_overrides(tmp_path, monkeypatch):
+    monkeypatch.setenv(ENV_API_KEY, KEY)
+    s = load_settings(write(tmp_path, BASE))
+    assert s.web.max_session_s == 7200 and s.web.max_sessions == 20 and s.web.max_tx_s == 60
+    s = load_settings(write(tmp_path, BASE + "[web]\nmax_session_s = 1800\nmax_sessions = 5\n"))
+    assert s.web.max_session_s == 1800 and s.web.max_sessions == 5
+    with pytest.raises(ConfigError, match="max_session_s"):
+        load_settings(write(tmp_path, BASE + "[web]\nmax_session_s = 0\n"))

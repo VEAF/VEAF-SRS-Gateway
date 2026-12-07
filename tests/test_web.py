@@ -25,6 +25,7 @@ from srs_gateway.web import (
     TicketStore,
     WebError,
     WebHub,
+    read_ticket,
     run_session,
 )
 
@@ -515,3 +516,55 @@ def test_ticket_masked_in_uvicorn_logs():
     )  # fmt: skip
     assert TicketFilter().filter(record) is True
     assert record.getMessage() == '127.0.0.1:5000 - "WebSocket /web/ws?ticket=***&x=1" [accepted]'
+
+
+async def test_session_expires_after_max_session_s(fake_srs):
+    """Au-delà de `max_session_s`, la passerelle ferme (4408) : le navigateur redemande un ticket au site."""
+    fake_srs.directory = []
+    rx = ServerReceiver(fake_srs.port, fake_srs.host, "VEAF Écoute", timing=FAST)
+    rx.start()
+    await rx.conn.wait_connected(2)
+    h = WebHub(WebConfig(max_session_s=0.2), {fake_srs.port: rx})
+    try:
+        session, sock = await open_session(h, fake_srs.port)
+        assert sock.of("hello")[0]["max_session_s"] == 0.2
+        never = asyncio.Event()
+
+        async def receive() -> dict:
+            await never.wait()
+            return {"type": "websocket.disconnect"}
+
+        async with asyncio.timeout(3):
+            await run_session(h, session, receive)
+        assert sock.closed is not None and sock.closed[0] == 4408
+        assert "expirée" in sock.of("error")[-1]["message"]
+        assert h.count() == 0
+    finally:
+        await h.close()
+        await rx.close()
+
+
+async def test_read_ticket_first_message():
+    async def say(msg):
+        async def receive():
+            return msg
+
+        return receive
+
+    good = await say({"type": "websocket.receive", "text": json.dumps({"type": "auth", "ticket": "abc"})})
+    assert await read_ticket(good, 1) == "abc"
+    for msg in (
+        {"type": "websocket.receive", "bytes": b"x"},
+        {"type": "websocket.receive", "text": "[]"},
+        {"type": "websocket.receive", "text": json.dumps({"type": "auth", "ticket": ""})},
+        {"type": "websocket.disconnect"},
+    ):
+        with pytest.raises(WebError) as e:
+            await read_ticket(await say(msg), 1)
+        assert e.value.close_code == 4401
+
+    async def silent():
+        await asyncio.sleep(10)
+
+    with pytest.raises(WebError):
+        await read_ticket(silent, 0.05)

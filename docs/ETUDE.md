@@ -716,6 +716,8 @@ Ce qui s'écarte du §7 :
 1. **Ticket à usage unique plutôt que jeton signé** (§7.5).
    Le backend du site demande un ticket à la passerelle avec sa clé (`POST /web/tickets`) ; le ticket sert une fois, dans les 60 s.
    Pas de secret partagé à gérer entre le site et la passerelle, et la passerelle n'a toujours pas besoin de la base du site.
+   Le navigateur envoie le ticket dans le premier message du WebSocket, jamais dans l'URL : les relais HTTP (nginx du site, `nginx-proxy`) journalisent les URL.
+   Le droit n'étant vérifié qu'au ticket, une session dure au plus 2 h (`max_session_s`) ; le composant du site redemande alors un ticket et se reconnecte seul.
 2. **Le navigateur passe par le site**, pas par `nginx-proxy` de docker2 vers la passerelle : le nginx du site relaie `/srs/ws` vers `srs-gateway:8080` sur le réseau Docker `website_default`.
    La passerelle reste non publique.
 3. **Droits** : écoute et émission demandent toutes deux le rôle radio du site ; bannissements et limite de débit du site s'appliquent ; la garde (243.0, 121.5) est réservée aux admins.

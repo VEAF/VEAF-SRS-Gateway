@@ -146,8 +146,9 @@ class Browser:
         body = {"user": f"u{self.i}", "nickname": f"Mesure {self.i}", "srs_port": SRS_PORT, "transmit": True}
         r = await client.post("/web/tickets", json=body, headers={"X-API-Key": KEY})
         r.raise_for_status()
-        url = f"ws://127.0.0.1:{GW_PORT}/web/ws?ticket={r.json()['ticket']}"
+        url = f"ws://127.0.0.1:{GW_PORT}/web/ws"
         async with websockets.connect(url, max_queue=None) as ws:
+            await ws.send(json.dumps({"type": "auth", "ticket": r.json()["ticket"]}))
             radios = [{"freq_mhz": 251.0}, {"freq_mhz": 124.0}, {"freq_mhz": 30.0}]
             await ws.send(json.dumps({"type": "tune", "radios": radios}))
             talk = asyncio.create_task(self._talk(ws)) if self.talker else None

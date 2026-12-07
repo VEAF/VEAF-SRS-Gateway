@@ -64,6 +64,14 @@ async def get_ticket(client, port, **kw) -> str:
     return r.json()["ticket"]
 
 
+async def open_ws(ws_url: str, token: str | None):
+    """Ouvre le WebSocket et envoie le ticket en premier message (jamais dans l'URL)."""
+    ws = await websockets.connect(f"{ws_url}/web/ws")
+    if token is not None:
+        await ws.send(json.dumps({"type": "auth", "ticket": token}))
+    return ws
+
+
 async def recv_json(ws, kind: str) -> dict:
     async with asyncio.timeout(3):
         while True:
@@ -133,9 +141,10 @@ async def test_kick_and_sessions_need_the_site(stack):
 async def test_websocket_end_to_end(stack):
     client, gateway, srs, ws_url = stack
     token = await get_ticket(client, srs.port)
-    async with websockets.connect(f"{ws_url}/web/ws?ticket={token}") as ws:
+    async with await open_ws(ws_url, token) as ws:
         hello = await recv_json(ws, "hello")
         assert hello["callsign"] == "WEB Zip" and hello["connected"] is True and hello["max_radios"] == 10
+        assert hello["max_session_s"] == 7200
         await ws.send(json.dumps({"type": "tune", "coalition": 2, "radios": [{"freq_mhz": 251.0}]}))
         assert (await recv_json(ws, "tuned"))["radios"] == [{"freq_mhz": 251.0, "modulation": "AM"}]
 
@@ -171,17 +180,26 @@ async def test_websocket_end_to_end(stack):
 
 
 async def test_websocket_bad_ticket_and_reuse(stack):
-    client, _, srs, ws_url = stack
-    for url in (f"{ws_url}/web/ws", f"{ws_url}/web/ws?ticket=faux"):
-        async with websockets.connect(url) as ws:
+    client, gateway, srs, ws_url = stack
+    gateway.web.auth_timeout_s = 0.3
+    token = await get_ticket(client, srs.port)
+    first_messages = (
+        None,  # rien dans le délai
+        "faux",  # pas du JSON
+        json.dumps({"type": "tune", "radios": []}),  # pas l'authentification
+        json.dumps({"type": "auth", "ticket": "faux"}),  # ticket inconnu
+    )
+    for first in first_messages:
+        async with websockets.connect(f"{ws_url}/web/ws?ticket={token}") as ws:  # l'URL ne compte plus
+            if first is not None:
+                await ws.send(first)
             assert "ticket" in (await recv_json(ws, "error"))["message"]
             with pytest.raises(websockets.ConnectionClosed) as e:
                 await ws.recv()
             assert e.value.rcvd.code == 4401
-    token = await get_ticket(client, srs.port)
-    async with websockets.connect(f"{ws_url}/web/ws?ticket={token}") as ws:
+    async with await open_ws(ws_url, token) as ws:
         await recv_json(ws, "hello")
-        async with websockets.connect(f"{ws_url}/web/ws?ticket={token}") as again:
+        async with await open_ws(ws_url, token) as again:
             with pytest.raises(websockets.ConnectionClosed) as e:
                 async with asyncio.timeout(3):
                     while True:
@@ -192,7 +210,7 @@ async def test_websocket_bad_ticket_and_reuse(stack):
 async def test_websocket_closes_on_garbage_and_frees_the_place(stack):
     client, gateway, srs, ws_url = stack
     token = await get_ticket(client, srs.port)
-    async with websockets.connect(f"{ws_url}/web/ws?ticket={token}") as ws:
+    async with await open_ws(ws_url, token) as ws:
         await recv_json(ws, "hello")
         await ws.send(b"\x09")
         with pytest.raises(websockets.ConnectionClosed) as e:
@@ -205,7 +223,7 @@ async def test_websocket_closes_on_garbage_and_frees_the_place(stack):
             await asyncio.sleep(0.01)
     # Le navigateur qui part sans prévenir libère aussi sa place.
     token = await get_ticket(client, srs.port)
-    ws = await websockets.connect(f"{ws_url}/web/ws?ticket={token}")
+    ws = await open_ws(ws_url, token)
     await recv_json(ws, "hello")
     assert gateway.web.count() == 1
     ws.transport.abort()
@@ -216,7 +234,8 @@ async def test_websocket_closes_on_garbage_and_frees_the_place(stack):
 
 
 async def test_ticket_not_in_uvicorn_logs(stack, capsys):
-    """Un uvicorn lancé comme `__main__` (journaux en INFO) écrit l'ouverture du WebSocket sans le ticket."""
+    """Un uvicorn lancé comme `__main__` (journaux en INFO) n'écrit jamais le ticket ; un ancien client qui le
+    mettrait encore dans l'URL est masqué par le filtre."""
     client, gateway, srs, _ = stack
     config = uvicorn.Config(
         create_app(gateway), host="127.0.0.1", port=0, lifespan="off", log_level="info",
@@ -229,10 +248,13 @@ async def test_ticket_not_in_uvicorn_logs(stack, capsys):
             await asyncio.sleep(0.01)
     port = server.servers[0].sockets[0].getsockname()[1]
     token = await get_ticket(client, srs.port)
-    async with websockets.connect(f"ws://127.0.0.1:{port}/web/ws?ticket={token}") as ws:
+    async with await open_ws(f"ws://127.0.0.1:{port}", token) as ws:
         await recv_json(ws, "hello")
+    async with websockets.connect(f"ws://127.0.0.1:{port}/web/ws?ticket=ancien-client") as ws:
+        await ws.send(json.dumps({"type": "auth", "ticket": "faux"}))
+        await recv_json(ws, "error")
     server.should_exit = True
     await task
     err = capsys.readouterr().err
-    assert "/web/ws?ticket=***" in err
-    assert token not in err
+    assert '"WebSocket /web/ws" [accepted]' in err and "/web/ws?ticket=***" in err
+    assert token not in err and "ancien-client" not in err

@@ -378,7 +378,7 @@ Chaque utilisateur web est un client virtuel SRS : les pilotes le voient sous l'
 
 ```
 Navigateur ──HTTPS──▶ backend du site ──POST /web/tickets (clé du site)──▶ passerelle
-Navigateur ──WSS /srs/ws?ticket=…──▶ nginx du site ──▶ passerelle /web/ws ──UDP──▶ serveur SRS
+Navigateur ──WSS /srs/ws, puis {"type": "auth", "ticket": …}──▶ nginx du site ──▶ passerelle /web/ws ──UDP──▶ serveur SRS
 ```
 
 Le site vérifie les droits avant de demander le ticket (rôle radio, bannissements, limite de débit, garde réservée aux admins).
@@ -398,8 +398,9 @@ Clé d'un client listé dans `[web] ticket_clients` (défaut : `site`) ; un autr
 - `transmit` : droit d'émettre ; `guard` : droit d'émettre sur les fréquences de garde (`guard_frequencies_mhz`, 243.0 et 121.5) ; `tx_per_minute` : émissions par minute, 0 sans limite.
 - Réponse 201 : `{"ticket": "…", "expires_in": 60, "callsign": "WEB Zip"}`.
   Le ticket sert une fois, dans les `ticket_ttl_s` secondes.
-  Il n'apparaît dans aucun journal de la passerelle : un filtre masque `ticket=…` dans les lignes d'uvicorn (« "WebSocket /web/ws?ticket=***" [accepted] »).
-  Le relais devant la passerelle (le nginx du site) doit faire de même : pas de journal d'accès sur ce chemin, et attention au journal d'erreurs, qui cite la requête quand la passerelle ne répond pas.
+  Il ne passe jamais dans une URL : le navigateur l'envoie dans le premier message du WebSocket.
+  Les relais HTTP (nginx du site, `nginx-proxy` de docker2) journalisent les URL, dans leur journal d'accès comme dans leur journal d'erreurs ; le ticket n'y apparaît donc pas.
+  En défense, un filtre masque aussi `ticket=…` dans les journaux d'uvicorn, pour un client qui le mettrait encore dans l'URL.
 - Refus : 400 (champ invalide), 404 (serveur inconnu), 503 (serveur sans réception), 429 (plus de place : `max_sessions` au total ou `max_sessions_per_server` sur ce serveur ; la session que l'utilisateur remplacerait ne compte pas).
 
 ### `POST /web/kick` et `GET /web/sessions`
@@ -412,14 +413,17 @@ Même règle de clé que les tickets : un client absent de `ticket_clients` reç
   Chaque session donne `user`, `callsign`, `srs_port`, `client`, `transmit`, `coalition`, `radios`, `transmitting`, `opened_at` et des compteurs (`down_packets`, `down_bytes`, `dropped_down`, `up_packets`, `up_dropped`, `transmissions`).
 - `GET /health` donne `web_sessions` par serveur.
 
-### WebSocket `/web/ws?ticket=…`
+### WebSocket `/web/ws`
 
-La passerelle accepte la connexion, puis vérifie le ticket ; un refus envoie `{"type": "error", "message": …}` et ferme avec un code :
+La passerelle accepte la connexion, puis attend le ticket dans le premier message, sous 5 s : `{"type": "auth", "ticket": "…"}`.
+Un paramètre `ticket` dans l'URL est ignoré.
+Un refus (pas de message dans le délai, autre message, ticket refusé) envoie `{"type": "error", "message": …}` et ferme avec un code :
 
 | Code | Sens |
 |---|---|
 | 4400 | Trame illisible ou message invalide |
 | 4401 | Ticket absent, inconnu, expiré ou déjà servi |
+| 4408 | Durée maximale de session atteinte (`max_session_s`) : redemander un ticket au site |
 | 4409 | Remplacée par une autre session du même utilisateur |
 | 4410 | Fermée par le site (`/web/kick`) |
 | 4429 | Plus de place |
@@ -428,7 +432,7 @@ La passerelle accepte la connexion, puis vérifie le ticket ; un refus envoie `{
 
 Messages texte (JSON) de la passerelle :
 
-- `hello` : `callsign`, `srs_port`, `transmit`, `guard`, `guard_frequencies_mhz`, `max_radios`, `max_tx_s`, `tx_per_minute`, `connected` (lien de la passerelle avec le serveur SRS).
+- `hello` : `callsign`, `srs_port`, `transmit`, `guard`, `guard_frequencies_mhz`, `max_radios`, `max_tx_s`, `max_session_s`, `tx_per_minute`, `connected` (lien de la passerelle avec le serveur SRS).
 - `status` : `connected` change.
 - `tuned` : réponse à `tune`, avec `coalition` et `radios` tels qu'appliqués.
 - `speaker` : `id`, `name`, `coalition` d'un émetteur, envoyé avant sa première trame (et quand son nom change).
@@ -479,6 +483,13 @@ Trames binaires (petit-boutiste) :
 - Les pilotes le voient dans la liste des clients, sous « WEB <pseudo> », dans la coalition choisie.
 - Ses GUID ne sont **pas** dans `own_guids` (contrairement à ce que prévoyait la note de l'interface interne) : un utilisateur web qui parle apparaît dans `/activity` et rend la fréquence occupée pour `busy`, comme un pilote.
 
+### Durée maximale de session
+
+Le droit radio n'est vérifié qu'à la délivrance du ticket ; le site ferme la session lui-même seulement au bannissement.
+Pour qu'un droit retiré autrement (rôle enlevé, compte désactivé) finisse par s'appliquer, une session dure au plus `max_session_s` (2 h).
+La passerelle laisse finir l'émission en cours, puis ferme avec le code 4408.
+Le composant du site redemande alors un ticket et se reconnecte tout seul, avec les mêmes radios ; un refus du site s'affiche comme à la connexion.
+
 ### Limites connues
 
 - **Coalition libre** : voir « Écoute » ; sans effet tant que `COALITION_AUDIO_SECURITY` est coupée (vérifié sur les 6 serveurs VEAF le 2026-12-07).
@@ -500,6 +511,7 @@ Trames binaires (petit-boutiste) :
 | `max_radios` | 10 | Radios par session |
 | `ticket_ttl_s` | 60 | Validité d'un ticket |
 | `max_tx_s` | 60 | Durée maximale d'une émission |
+| `max_session_s` | 7200 | Durée maximale d'une session (2 h) ; ensuite fermeture 4408, et le navigateur redemande un ticket au site, qui revérifie le droit |
 | `guard_frequencies_mhz` | `[243.0, 121.5]` | Fréquences réservées aux tickets `guard` |
 
 Mesure de charge : `docs/ETUDE.md`, §13.
