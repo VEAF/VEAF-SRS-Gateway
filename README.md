@@ -246,7 +246,7 @@ Sur docker2, dans le dossier du compose :
    ```
 
 5. Reconstruire et relancer : `docker compose build`, puis `docker compose up -d`.
-6. Contrôler le démarrage : `docker compose logs srs-gateway | grep "Clients de l'API"` doit afficher `bot, site, ancienne`.
+6. Contrôler le démarrage : `docker compose logs srs-gateway | grep "Clients de l'API"` doit afficher `bot, site, ancienne` (ligne de niveau `INFO` : `log_level` à `INFO`, la valeur par défaut).
 7. Donner sa clé à chaque client :
    - machine DCS : la clé du bot dans la configuration du plugin `srsgateway` de DCSServerBot, puis relancer le plugin ;
    - site : la clé du site dans la variable `SRS_GATEWAY_KEY` du backend de www.veaf.org, puis le relancer.
@@ -255,6 +255,6 @@ Sur docker2, dans le dossier du compose :
 9. Retirer le bloc `ancienne` de `config.toml` et la ligne `SRS_GATEWAY_API_KEY` de `.env`, puis `docker compose up -d`.
    Le journal de démarrage doit afficher `Clients de l'API : bot, site`.
 
-Retour arrière : retirer les blocs `[[clients]]` de `config.toml` et garder `SRS_GATEWAY_API_KEY` dans `.env` ; la passerelle revient à la clé unique (`default`).
+Retour arrière : retirer les blocs `[[clients]]` de `config.toml` et avoir `SRS_GATEWAY_API_KEY` dans `.env` (après l'étape 9, l'y remettre, et donner cette clé aux deux clients) ; la passerelle revient à la clé unique (`default`).
 
 Le dossier `spikes/` contient les scripts de preuve de concept jetables de l'étude.

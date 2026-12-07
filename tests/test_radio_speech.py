@@ -545,6 +545,14 @@ def test_caller_cannot_inject_phonemes():
         ("1000000 €", "un million d'euros"),
         ("2000000 $", "deux millions de dollars"),
         ("carburant 80%, retour base", "carburant quatre-vingts pour cent, retour base"),
+        ("1 500 €", "mille cinq cents euros"),  # espace entre les milliers
+        ("2\u00a0000\u00a0000 €", "deux millions d'euros"),
+        ("1\u202f500 $", "mille cinq cents dollars"),
+        ("1.000 €", "mille euros"),  # trois chiffres après le point : des milliers
+        ("10,000 $", "dix mille dollars"),
+        ("0,01 €", "un centime"),
+        ("0,01 $", "un cent"),
+        ("1,2345 €", "un virgule deux mille trois cent quarante-cinq euro"),
     ],
 )
 def test_number_with_unit_symbol_is_a_quantity(text, said):

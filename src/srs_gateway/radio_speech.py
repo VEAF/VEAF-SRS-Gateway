@@ -131,10 +131,12 @@ _DEGREES_RE = re.compile(r"(\d)\s?°(?:\s?C\b)?")
 _MINUS_RE = re.compile(r"(?<![\w-])-(?=\d)")
 # Heure du jour : « 14h30 », « 9h05 », « 14 h » (0 à 23 h, minutes facultatives)
 _TIME_RE = re.compile(r"(?<![\w.,])([01]?\d|2[0-3])\s?h\s?([0-5]\d)?(?!\w)")
-# Nombre suivi d'un symbole d'unité : « 500€ », « 1 € », « 50 % », « 12,50 $ ».
-_SYMBOL_RE = re.compile(r"(?<![\w.,])(\d+)(?:[.,](\d+))?\s?([€$%])")
-# Symbole → (singulier, pluriel, sous-unité au pluriel)
-_CURRENCIES = {"€": ("euro", "euros", "centimes"), "$": ("dollar", "dollars", "cents")}
+# Nombre suivi d'un symbole d'unité : « 500€ », « 1 € », « 50 % », « 12,50 $ », « 1 500 € » (espace,
+# insécable ou fine entre les milliers).
+_SYMBOL_RE = re.compile(r"(?<![\w.,])(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,](\d+))?\s?([€$%])")
+_THOUSANDS_SEP_RE = re.compile(r"[ \u00a0\u202f]")
+# Symbole → (singulier, pluriel, sous-unité au singulier, au pluriel)
+_CURRENCIES = {"€": ("euro", "euros", "centime", "centimes"), "$": ("dollar", "dollars", "cent", "cents")}
 _DECIMAL_RE = re.compile(r"(?<![\d.,])(\d+)[.,](\d+)(?![\d]|[.,]\d)")
 # Désignation d'avion ou de système : A-10, F-16, B-52, MiG-29, Su-27, SA-6. Une première majuscule, au plus
 # trois lettres, un tiret, un nombre ; pas un indicatif (« Enfield 1-1 » : un nombre avant le tiret).
@@ -270,18 +272,23 @@ def _symbol(m: re.Match) -> str:
 
     « 500€ » → « cinq cents euros », « 1 € » → « un euro », « 12,50 € » → « douze euros cinquante »,
     « 0,50 € » → « cinquante centimes », « 2,5 % » → « deux virgule cinq pour cent ».
+    Devant « € » ou « $ », trois chiffres après un point ou une virgule sont des milliers : « 1.000 € »
+    → « mille euros » (un montant n'a jamais trois décimales).
     """
     whole, fraction, symbol = m.groups()
+    whole = _THOUSANDS_SEP_RE.sub("", whole)
     if symbol == "%":
         said = _quantity_decimal(whole, fraction) if fraction else cardinal(int(whole))
         return f"{said} pour cent"
-    singular, plural, cents_word = _CURRENCIES[symbol]
+    singular, plural, cent, cents_plural = _CURRENCIES[symbol]
+    if fraction and len(fraction) == 3:
+        whole, fraction = whole + fraction, None
     n = int(whole)
     if fraction and len(fraction) > 2:
-        return f"{_quantity_decimal(whole, fraction)} {plural}"
+        return f"{_quantity_decimal(whole, fraction)} {singular if n < 2 else plural}"
     cents = int(fraction.ljust(2, "0")) if fraction else 0
     if n == 0 and cents:
-        return f"{cardinal(cents)} {cents_word}"
+        return f"{cardinal(cents)} {cent if cents == 1 else cents_plural}"
     said = cardinal(n)
     unit = singular if n < 2 else plural
     if said.endswith(("million", "millions")):  # « un million d'euros »
