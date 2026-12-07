@@ -311,3 +311,48 @@ async def test_queue_full_is_429(setup):
     assert r.status_code == 429 and "detail" in r.json()
     r = await client.post("/say", json=say_body(port), headers=H)  # l'autre canal n'est pas plein
     assert r.status_code == 202
+
+
+async def test_activity(setup, fake_srs):
+    """Une transmission d'un pilote : en cours, puis dans l'historique ; la passerelle n'y figure pas."""
+    from srs_gateway.protocol import UNIT_ID, VoicePacket, short_guid
+
+    client, gateway, _, port = setup
+    rx = gateway.links[port].receiver
+    pilot = short_guid()
+    fake_srs.send_tcp({"MsgType": int(MsgType.RADIO_UPDATE), "Client": {"ClientGuid": pilot, "Name": "Zip",
+                                                                         "Coalition": 2}})  # fmt: skip
+    await fake_srs.wait_for(lambda: pilot in rx.directory)
+    r = await client.post("/say", json=say_body(port), headers=H)  # émission de la passerelle : ignorée
+    assert r.status_code == 202
+    for i in range(3):
+        fake_srs.inject_voice(VoicePacket(b"op", (251e6,), (0,), (0,), UNIT_ID, i, 0, pilot, pilot))
+    await fake_srs.wait_for(lambda: rx.active() and rx.active()[0].packets == 3)
+    r = await client.get("/activity", headers=H)
+    assert r.status_code == 200
+    servers = {s["srs_port"]: s for s in r.json()["servers"]}
+    now = servers[port]
+    assert now["reception"] is True and now["connected"] is True
+    assert now["busy_frequencies_mhz"] == [251.0]
+    [tx] = now["active"]
+    assert tx["sender"] == "Zip" and tx["coalition"] == 2 and tx["ended_at"] is None
+    assert servers[5999]["connected"] is False and servers[5999]["active"] == []
+    await fake_srs.wait_for(lambda: not rx.active(), 2)
+    await fake_srs.wait_for(lambda: gateway.links[port].transmitter.pending() == 0, 5)
+    r = await client.get("/activity", params={"srs_port": port}, headers=H)
+    [only] = r.json()["servers"]
+    assert only["active"] == [] and [t["sender"] for t in only["history"]] == ["Zip"]
+    assert only["stats"]["own"] > 0  # les trames de /say sont revenues, et ont été ignorées
+    assert (await client.get("/activity", params={"srs_port": 1}, headers=H)).status_code == 404
+    assert (await client.get("/activity")).status_code == 401
+
+
+async def test_activity_reception_off(fake_srs, opus_lib):
+    settings = Settings(clients=(ApiClient("bot", KEY),), servers=[ServerConfig(fake_srs.port, fake_srs.host,
+                                                                                 receive=False)])  # fmt: skip
+    gateway = Gateway(settings, FakeTts(), opus_lib, timing=FAST)
+    assert gateway.links[fake_srs.port].receiver is None
+    app = create_app(gateway)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gw") as client:
+        r = await client.get("/activity", headers=H)
+    assert r.json() == {"servers": [{"srs_port": fake_srs.port, "reception": False}]}

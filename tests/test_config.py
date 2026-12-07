@@ -230,3 +230,32 @@ def test_example_config_commented_clients_are_valid(tmp_path, monkeypatch):
         lines.append(line)
     s = load_settings(write(tmp_path, "\n".join(lines)))
     assert [c.name for c in s.clients] == ["bot", "site"]
+
+
+def test_reception_defaults_and_overrides(tmp_path, monkeypatch):
+    monkeypatch.setenv(ENV_API_KEY, KEY)
+    s = load_settings(write(tmp_path, BASE))
+    assert s.servers[0].receive is True
+    assert s.reception.name == "VEAF Écoute" and s.reception.close_after_s == 0.3
+    assert s.reception.history == 50 and s.reception.subscriber_queue == 50
+    text = BASE + 'receive = false\n[reception]\nname = "Écoute"\nclose_after_ms = 500\nhistory = 10\n'
+    s = load_settings(write(tmp_path, text))
+    assert s.servers[0].receive is False
+    assert (s.reception.name, s.reception.close_after_s, s.reception.history) == ("Écoute", 0.5, 10)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        'receive = "non"\n',
+        "[reception]\nclose_after_ms = 10\n",
+        "[reception]\nclose_after_ms = true\n",
+        "[reception]\nhistory = 0\n",
+        '[reception]\nname = ""\n',
+        "[reception]\nsubscriber_queue = -1\n",
+    ],
+)
+def test_reception_invalid(tmp_path, monkeypatch, extra):
+    monkeypatch.setenv(ENV_API_KEY, KEY)
+    with pytest.raises(ConfigError):
+        load_settings(write(tmp_path, BASE + extra))

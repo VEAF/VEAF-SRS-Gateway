@@ -255,3 +255,48 @@ async def test_parallel_frequencies_and_shared_frequency_in_series(stack):
     index_124 = [i for i, p in enumerate(heard) if p.frequencies == (124e6,)]
     index_251_first = [i for i, p in enumerate(heard) if p.sender_guid == first]
     assert index_124[0] < index_251_first[-1]
+
+
+async def talk(pilot: Receiver, freq_mhz: float, packets: int) -> None:
+    """Le pilote parle : des paquets voix toutes les 40 ms, comme un client SRS."""
+    for i in range(packets):
+        pkt = VoicePacket(b"\xfc\xff\xfe", (freq_mhz * 1e6,), (int(Modulation.AM),), (0,), 1, i, 0,
+                          pilot.guid, pilot.guid)  # fmt: skip
+        pilot.transport.sendto(pkt.encode())
+        await asyncio.sleep(0.04)
+
+
+async def test_reception_hears_every_coalition_but_not_itself(stack):
+    """La connexion Gateway entend bleus et rouges, ignore la passerelle, et n'est qu'un spectateur."""
+    client, gateway, blue, red, port = stack
+    rx = gateway.links[port].receiver
+    await rx.conn.wait_connected(10)
+    # Vue d'un pilote : un client de plus, spectateur, sans radio, avec le drapeau Gateway.
+    async with asyncio.timeout(5):
+        while rx.conn.guid not in blue.directory:
+            await asyncio.sleep(0.05)
+    seen = blue.directory[rx.conn.guid]
+    assert seen["Name"] == "VEAF Écoute" and seen["Coalition"] == 0 and seen.get("Gateway") is True
+    sub = rx.subscribe([251e6])
+    async with asyncio.timeout(5):
+        while blue.guid not in rx.directory or red.guid not in rx.directory:
+            await asyncio.sleep(0.05)
+
+    body = {"srs_port": port, "frequencies": [251.0], "coalition": 2, "text": "Gateway message."}
+    assert (await client.post("/say", json=body, headers=H)).status_code == 202
+    await asyncio.gather(talk(blue, 251.0, 10), talk(red, 124.0, 8))
+    await wait_idle(gateway, port)
+
+    r = await client.get("/activity", params={"srs_port": port}, headers=H)
+    server = r.json()["servers"][0]
+    assert server["connected"] is True and server["active"] == []
+    got = {(t["sender"], t["frequency_mhz"], t["coalition"], t["packets"]) for t in server["history"]}
+    assert got == {("Test bleu", 251.0, 2, 10), ("Test rouge", 124.0, 1, 8)}
+    assert server["stats"]["own"] == gateway.links[port].transmitter.sent_frames > 0
+    heard = []
+    while (h := sub.get_nowait()) is not None:
+        heard.append(h)
+    assert [h.packet_number for h in heard] == list(range(10)) and {h.sender_name for h in heard} == {
+        "Test bleu"
+    }
+    sub.close()
