@@ -6,10 +6,13 @@ https://www.sia.aviation-civile.gouv.fr/pub/media/reglementation/file/p/h/phrase
 - Un nombre est soit une quantité, soit un numéro (décision de David du 2026-12-07) :
   - une quantité se dit en mots : « 10 minutes » → « dix minutes », « 2345 pieds » → « deux mille
     trois cent quarante-cinq pieds » ;
-  - un numéro (coordonnée, fréquence, cap, QNH, transpondeur, indicatif, code) se dit chiffre par
+  - un numéro (coordonnée, fréquence, cap, transpondeur, indicatif, code) se dit chiffre par
     chiffre : 1 se dit « unité » (§1-C1), le zéro de tête se dit, la virgule se dit « décimale »
     (§1-C1, §1-F).
   Le mot autour du nombre décide (`RadioSpeech._integer`) ; un niveau de vol suit le manuel §1-E.
+  Deux décisions de David contraires au manuel : la piste en mots (« piste treize »), et le calage QNH
+  ou QFE en mots avec son unité (« mille treize hectopascals », « vingt-neuf point quatre-vingt-douze
+  pouces », `_pressure`).
 - Fréquences : décimales sans les zéros de fin, au moins une (§1-F : 118.000 → « unité unité huit
   décimale zéro », 118.050 → « … décimale zéro cinq »).
 - Coordonnées : tout chiffre par chiffre, zéros de tête compris, décimales toutes dites (décision de
@@ -195,6 +198,12 @@ _DEGREES_RE = re.compile(r"(\d)\s?°(?:\s?C\b)?")
 _MINUS_RE = re.compile(r"(?<![\w-])-(?=\d)")
 # Heure du jour : « 14h30 », « 9h05 », « 14 h » (0 à 23 h, minutes facultatives)
 _TIME_RE = re.compile(r"(?<![\w.,])([01]?\d|2[0-3])\s?h\s?([0-5]\d)?(?!\w)")
+# Calage altimétrique (`_pressure`) : « QNH 1013 », « QFE : 29.92 », « QNH 2992 inHg » (unité écrite prise).
+_PRESSURE_RE = re.compile(
+    r"(?<![\w])((?i:QNH|QFE))(\s*:?\s*)(\d{2,4})(?:[.,](\d{1,3}))?"
+    r"(?:\s?((?i:hPa|hectopascals?|inHg|pouces?))(?![\w]))?(?![\w]|[.,]\d)"
+)
+_INCH_UNITS = {"inhg", "pouce", "pouces"}
 # Nombre suivi d'un symbole d'unité : « 500€ », « 1 € », « 50 % », « 12,50 $ », « 1 500 € » (espace,
 # insécable ou fine entre les milliers ; pour « € » et « $ » seulement, voir `RadioSpeech._symbol`).
 _SYMBOL_RE = re.compile(r"(?<![\w.,])(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,](\d+))?\s?([€$%])")
@@ -411,6 +420,31 @@ def _time(m: re.Match) -> str:
     return f"{said} {cardinal(minutes, feminine=True)}" if minutes else said
 
 
+def _pressure(m: re.Match) -> str:
+    """Calage altimétrique en mots, avec son unité (décision de David du 2026-12-07) :
+    « QNH 1013 » → « QNH mille treize hectopascals » ; « QNH 29.92 » ou « QNH 2992 » → « QNH vingt-neuf
+    point quatre-vingt-douze pouces ». Des pouces : une unité de pouces écrite, une valeur de 25 à 35 avec
+    deux décimales, ou 4 chiffres de 2500 à 3500. Une unité écrite n'est pas doublée."""
+    sigle, sep, whole, fraction, unit = m.groups()
+    unit = (unit or "").lower()
+    inches = unit in _INCH_UNITS or (
+        not unit
+        and (
+            (fraction is not None and len(fraction) == 2 and 25 <= int(whole) <= 35)
+            or (fraction is None and len(whole) == 4 and 2500 <= int(whole) <= 3500)
+        )
+    )
+    if inches and fraction is None and len(whole) == 4:
+        whole, fraction = whole[:2], whole[2:]
+    if inches and fraction is not None:
+        hundredths = f"zéro {cardinal(int(fraction[1]))}" if fraction[0] == "0" else cardinal(int(fraction))
+        said = f"{cardinal(int(whole))} point {hundredths} pouces"
+    else:
+        number = cardinal(int(whole)) if fraction is None else _quantity_decimal(whole, fraction)
+        said = f"{number} {'pouces' if inches else 'hectopascals'}"
+    return f"{sigle}{sep}{said}"
+
+
 # Dernier mot d'un nombre dont Piper tait la consonne finale devant une consonne (« un dix repéré » →
 # `dˈi`, « six » → `sˈi`, « huit » → `yˈi`) ; écrit pour qu'il la garde (`dˈis`, `sˈis`, `yˈit`).
 # « disse » choisi à l'écoute par David (WAV 108, 2026-12-07) ; six et huit mesurés sur les phonèmes.
@@ -585,6 +619,7 @@ class RadioSpeech:
         text = _DEGREES_RE.sub(lambda m: f"{m.group(1)} degrés", text)
         text = _MINUS_RE.sub("moins ", text)
         text = _TIME_RE.sub(lambda m: f" {_time(m)} ", text)
+        text = _PRESSURE_RE.sub(lambda m: f" {_pressure(m)} ", text)
         source = text
         text = _SYMBOL_RE.sub(lambda m: f" {self._symbol(m, source)} ", source)
         text = _DESIGNATION_RE.sub(lambda m: f" {designation(m)} ", text)

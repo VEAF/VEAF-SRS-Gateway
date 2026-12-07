@@ -43,7 +43,7 @@ def test_five_is_given_to_piper_in_phonemes():
     assert say("cap 05") == f"cap zéro {FIVE}"
     assert say("Contactez sur 251.500") == f"Contactez sur deux {FIVE} unité décimale {FIVE}"
     # Ponctuation après le bloc : dedans, sinon Piper la perd et colle le mot suivant
-    assert say("cap 05, QNH 1015") == f"cap zéro [[ sˌɛ̃kk, ]] Q-N-H unité zéro unité {FIVE}"
+    assert say("cap 05, transpondeur 15") == f"cap zéro [[ sˌɛ̃kk, ]] transpondeur unité {FIVE}"
     assert say("cap 05.") == "cap zéro [[ sˌɛ̃kk. ]]"
     assert say("cap 05 ; QNH") == "cap zéro [[ sˌɛ̃kk; ]] Q-N-H"
     assert rule.segments("N30°35.5 E032°45.5, au sol", FR)[-1] == "au sol"
@@ -130,11 +130,45 @@ def test_runway_said_in_words(text, said):
 
 @pytest.mark.parametrize(
     ("text", "said"),
-    [  # un numéro se dit chiffre par chiffre (manuel §1-E : cap, QNH, transpondeur, radiale)
+    [
+        ("QNH 1013", "Q-N-H mille treize hectopascals"),
+        ("QNH 1000", "Q-N-H mille hectopascals"),
+        ("QFE : 998", "Q-F-E : neuf cent quatre-vingt-dix-huit hectopascals"),
+        ("QNH 1013.2", "Q-N-H mille treize virgule deux hectopascals"),
+        ("QNH 29.92", "Q-N-H vingt-neuf point quatre-vingt-douze pouces"),
+        ("QNH 29,92", "Q-N-H vingt-neuf point quatre-vingt-douze pouces"),
+        ("QNH 2992", "Q-N-H vingt-neuf point quatre-vingt-douze pouces"),
+        ("QFE 3005", "Q-F-E trente point zéro cinq pouces"),
+        # une unité écrite n'est pas doublée
+        ("QNH 1013 hPa", "Q-N-H mille treize hectopascals"),
+        ("QNH 1013hPa", "Q-N-H mille treize hectopascals"),
+        ("QNH 1013 hectopascals", "Q-N-H mille treize hectopascals"),
+        ("QNH 29.92 inHg", "Q-N-H vingt-neuf point quatre-vingt-douze pouces"),
+        ("QNH 29.92 pouces", "Q-N-H vingt-neuf point quatre-vingt-douze pouces"),
+        ("QNH 1013, cap 135", "Q-N-H mille treize hectopascals, cap unité trois cinq"),  # cap : numéro
+        ("QNH 10130", "Q-N-H unité zéro unité trois zéro"),  # pas un calage : numéro, comme avant
+    ],
+)
+def test_pressure_said_in_words_with_its_unit(text, said):
+    """Décision de David (2026-12-07) : le calage en mots, avec l'unité ; des pouces de 25 à 35 avec deux
+    décimales, ou 4 chiffres de 2500 à 3500."""
+    assert say(text) == said
+
+
+def test_davids_sentences():
+    assert say("Ici VEAF, ILS piste 13, QNH 1013.") == (
+        "Ici V-E-A-F, I-L-S piste treize, Q-N-H mille treize hectopascals."
+    )
+    assert say("Ici VEAF, ILS piste 09L, QNH 29.92.") == (
+        "Ici V-E-A-F, I-L-S piste neuf L, Q-N-H vingt-neuf point quatre-vingt-douze pouces."
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # un numéro se dit chiffre par chiffre (manuel §1-E : cap, transpondeur, radiale)
         ("cap 100", "cap unité zéro zéro"),
         ("Cap 180", "Cap unité huit zéro"),
-        ("QNH 1022", "Q-N-H unité zéro deux deux"),
-        ("QNH 1000", "Q-N-H unité zéro zéro zéro"),
         ("transpondeur 2400", "transpondeur deux quatre zéro zéro"),
         ("transpondeur 2000", "transpondeur deux zéro zéro zéro"),
         ("squawk 7700", "squawk sept sept zéro zéro"),
@@ -762,7 +796,7 @@ def test_caller_cannot_inject_phonemes():
         ("carburant 80%, retour base", "carburant quatre-vingts pour cent, retour base"),
         ("1 500 €", "mille cinq cents euros"),  # espace entre les milliers
         ("cap 270 500 €", "cap deux sept zéro cinq cents euros"),  # un cap, puis un montant
-        ("QNH 1013 500 $", "Q-N-H unité zéro unité trois cinq cents dollars"),
+        ("cap 270 500 $", "cap deux sept zéro cinq cents dollars"),
         ("niveau 180 500 €", "niveau unité huit zéro cinq cents euros"),
         ("entre 20 50 %", "entre vingt cinquante pour cent"),  # pas de milliers devant %
         ("2\u00a0000\u00a0000 €", "deux millions d'euros"),
