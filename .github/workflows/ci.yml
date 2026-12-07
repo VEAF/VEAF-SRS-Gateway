@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Bibliothèques système
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libopus0 ffmpeg
+      - name: Dépendances figées
+        run: |
+          pip install -r requirements-dev.lock
+          pip install --no-deps -e .
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Voix Piper (cache)
+        uses: actions/cache@v4
+        with:
+          path: voices
+          key: piper-voices-en_GB-cori-medium-fr_FR-siwis-medium
+      - name: Téléchargement des voix
+        run: |
+          test -f voices/en_GB-cori-medium.onnx && test -f voices/fr_FR-siwis-medium.onnx || \
+            python -m piper_tts.download_voices --download-dir voices en_GB-cori-medium fr_FR-siwis-medium
+      - name: Tests
+        run: pytest -q
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construction de l'image
+        run: docker build -t srs-gateway:ci .
+      - name: Contrôle de l'image (imports, libopus, ffmpeg)
+        run: |
+          docker run --rm srs-gateway:ci python -c "import numpy, onnxruntime, piper_tts, srs_gateway.api; from srs_gateway.opus import load_library; load_library(); print('numpy', numpy.__version__, 'onnxruntime', onnxruntime.__version__)"
+          docker run --rm srs-gateway:ci ffmpeg -hide_banner -version

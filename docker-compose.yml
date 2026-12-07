@@ -1,0 +1,22 @@
+# Exemple pour docker2. Rien n'est déployé par ce dépôt.
+# À côté de ce fichier, hors git : config.toml (copie de config.example.toml) et .env (SRS_GATEWAY_API_KEY=…).
+services:
+  srs-gateway:
+    build: .
+    image: veaf/srs-gateway:0.1.0
+    restart: unless-stopped
+    environment:
+      SRS_GATEWAY_CONFIG: /config/config.toml
+      SRS_GATEWAY_API_KEY: ${SRS_GATEWAY_API_KEY:?clé absente du fichier .env}
+    volumes:
+      - ./config.toml:/config/config.toml:ro
+      - srs-gateway-data:/data # voix Piper (/data/voices) et cache TTS (/data/cache)
+    # Port HTTP interne : seul le proxy HTTPS (Caddy) de docker2 doit l'atteindre.
+    ports:
+      - "127.0.0.1:8090:8080"
+    # Piper tourne sur un thread ; la borne protège les autres services de docker2.
+    cpus: 1.0
+    mem_limit: 1g
+
+volumes:
+  srs-gateway-data:
