@@ -12,6 +12,7 @@ import pytest
 from conftest import tone
 
 from srs_gateway.protocol import SAMPLE_RATE
+from srs_gateway.radio_speech import RadioSpeech
 from srs_gateway.tts import PcmCache, TtsEngine, VoiceError
 
 VOICES_DIR = Path(os.environ.get("SRS_GATEWAY_VOICES_DIR", "voices"))
@@ -101,3 +102,52 @@ async def test_synthesize_16k_with_one_thread_and_cache(engine):
 async def test_synthesize_french(engine):
     pcm = await engine.synthesize("Ici la tour de Kobuléti, piste deux six en service.", FR)
     assert len(pcm) / SAMPLE_RATE > 1.0
+
+
+@pytest.fixture
+def fake_engine(tmp_path, monkeypatch):
+    """Moteur sur des fichiers de voix vides : la synthèse est remplacée, on regarde le texte reçu."""
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    for v in (EN, FR):
+        (voices / f"{v}.onnx").write_bytes(b"")
+        (voices / f"{v}.onnx.json").write_text("{}", encoding="utf-8")
+    said = []
+
+    def fake_synthesize(text, voice):
+        said.append((voice, text))
+        return tone(0.1)
+
+    e = TtsEngine(voices, [EN, FR], EN, 1, PcmCache(tmp_path / "cache", 10_000_000), RadioSpeech.create())
+    monkeypatch.setattr(e, "_synthesize_blocking", fake_synthesize)
+    yield e, said
+    e.close()
+
+
+async def test_piper_receives_the_radio_text(fake_engine):
+    engine, said = fake_engine
+    await engine.synthesize("Ici VEAF sur 251.000", FR)
+    await engine.synthesize("Ici VEAF sur 251.000", EN)
+    assert said == [
+        (FR, "Ici V.E.A.F sur deux cinq unité décimale zéro"),
+        (EN, "Ici VEAF sur 251.000"),  # voix anglaise : texte inchangé
+    ]
+
+
+async def test_cache_key_is_the_spoken_text(fake_engine):
+    engine, said = fake_engine
+    await engine.synthesize("VEAF", FR)
+    assert engine.cache.get(PcmCache.key(FR, "V.E.A.F")) is not None
+    assert (
+        engine.cache.get(PcmCache.key(FR, "VEAF")) is None
+    )  # un ancien rendu de « VEAF » n'est pas resservi
+    await engine.synthesize("VEAF", FR)
+    assert len(said) == 1  # second appel : depuis le cache
+
+
+async def test_rule_change_is_not_served_from_cache(fake_engine):
+    engine, said = fake_engine
+    await engine.synthesize("SAM", FR)
+    engine.speech = RadioSpeech.create(words=["SAM"])
+    await engine.synthesize("SAM", FR)
+    assert [t for _, t in said] == ["S.A.M", "SAM"]

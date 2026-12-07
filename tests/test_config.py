@@ -30,6 +30,17 @@ def test_minimal_config_with_key_in_env(tmp_path, monkeypatch):
     assert s.voices_dir == tmp_path / "voices"
 
 
+def test_speech_defaults_and_overrides(tmp_path, monkeypatch):
+    monkeypatch.setenv(ENV_API_KEY, KEY)
+    s = load_settings(write(tmp_path, BASE))
+    assert "SEAD" in s.speech.words and "JTAC" in s.speech.words
+    assert s.speech.lexicon == {}
+    text = '[speech]\nwords = ["SAM"]\n[speech.lexicon]\nJTAC = "djé-tac"\n' + BASE
+    s = load_settings(write(tmp_path, text))
+    assert s.speech.words == frozenset({"SAM"})  # la liste du fichier remplace celle par défaut
+    assert s.speech.lexicon == {"JTAC": "djé-tac"}
+
+
 def test_key_from_file(tmp_path, monkeypatch):
     monkeypatch.delenv(ENV_API_KEY, raising=False)
     (tmp_path / "cle").write_text(KEY + "\n", encoding="utf-8")
@@ -54,6 +65,10 @@ def test_key_from_file(tmp_path, monkeypatch):
         ('[[channels]]\nid = "atc"\n' + BASE, KEY),  # nom manquant
         ('[[channels]]\nid = "atc"\nname = "A"\n[[channels]]\nid = "atc"\nname = "B"\n' + BASE, KEY),
         ('[gateway]\ndefault_channel = "web"\n' + BASE, KEY),
+        ('[speech]\nwords = "SEAD"\n' + BASE, KEY),  # une liste attendue
+        ("[speech]\nwords = [1]\n" + BASE, KEY),
+        ("[speech.lexicon]\nJTAC = 3\n" + BASE, KEY),
+        ('speech = "x"\n' + BASE, KEY),
     ],
 )
 def test_invalid_config(tmp_path, monkeypatch, text, env_key):

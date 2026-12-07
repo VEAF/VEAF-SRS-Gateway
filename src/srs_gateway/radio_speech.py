@@ -5,8 +5,9 @@ https://www.sia.aviation-civile.gouv.fr/pub/media/reglementation/file/p/h/phrase
 
 - Chiffres : 1 se dit « unité » (§1-C1). La virgule se dit « décimale » (§1-C1, §1-F).
 - Nombres : chiffre par chiffre, sauf les multiples de cent et de mille (§1-E) : « trois mille cinq
-  cents », « unité deux mille ». Après cap, piste, QNH, transpondeur, radiale : toujours chiffre par
-  chiffre (§1-E : « les multiples de 100 doivent être énoncés »).
+  cents », « unité deux mille ». Après cap, piste, QNH, transpondeur, radiale, les multiples de cent
+  se disent chiffre par chiffre (§1-E : « cap 100 : unité zéro zéro ») ; ceux de mille restent en
+  mots (« QNH 1000 : mille », « transpondeur 2000 : deux mille »).
 - Nombres décimaux (fréquences, Mach) : partie entière chiffre par chiffre, « décimale », puis les
   décimales sans les zéros de fin, au moins une (§1-F : 118.000 → « unité unité huit décimale zéro »,
   118.050 → « … décimale zéro cinq »).
@@ -87,9 +88,10 @@ def _hundreds(n: int) -> str:
 
 
 def integer(number: str, digit_by_digit: bool = False) -> str:
-    """Un entier selon le manuel §1-E."""
+    """Un entier selon le manuel §1-E. `digit_by_digit` : cap, QNH… (seuls les milliers restent en mots)."""
     n = int(number)
-    if not digit_by_digit and not number.startswith("0") and 100 <= n < 100_000 and n % 100 == 0:
+    step = 1000 if digit_by_digit else 100
+    if not number.startswith("0") and 100 <= n < 100_000 and n % step == 0:
         return _hundreds(n)
     return digits(number)
 
@@ -161,7 +163,7 @@ class RadioSpeech:
 
     @staticmethod
     def _integer(m: re.Match, text: str) -> str:
-        before = _WORD_BEFORE_RE.search(text, 0, m.start())
+        before = _WORD_BEFORE_RE.search(text[max(0, m.start() - 40) : m.start()])  # fenêtre bornée
         keyword = before is not None and before.group(1).lower() in _DIGIT_KEYWORDS
         return integer(m.group(0), digit_by_digit=keyword)
 

@@ -1,0 +1,221 @@
+"""Règle « parler radio » : un cas par règle, exemples du manuel DGAC (chapitre 1, 2017) quand il y en a."""
+
+import pytest
+
+from srs_gateway.radio_speech import RadioSpeech, decimal, digits, integer, spell
+
+FR, EN = "fr_FR-siwis-medium", "en_GB-cori-medium"
+rule = RadioSpeech.create()
+
+
+def say(text: str) -> str:
+    return rule.apply(text, FR)
+
+
+def test_digits_one_is_unite_and_leading_zero_is_said():
+    assert digits("1") == "unité"
+    assert digits("032") == "zéro trois deux"
+    assert digits("0123456789") == "zéro unité deux trois quatre cinq six sept huit neuf"
+
+
+@pytest.mark.parametrize(
+    ("number", "said"),
+    [  # manuel §1-E
+        ("150", "unité cinq zéro"),
+        ("455", "quatre cinq cinq"),
+        ("3500", "trois mille cinq cents"),
+        ("12000", "unité deux mille"),
+        ("1000", "mille"),
+        ("1500", "mille cinq cents"),
+        ("100", "cent"),
+        ("200", "deux cents"),
+        ("993", "neuf neuf trois"),
+        ("250", "deux cinq zéro"),
+        ("45", "quatre cinq"),
+        ("060", "zéro six zéro"),  # zéro de tête : chiffre par chiffre
+        ("0", "zéro"),
+        ("100000", "unité zéro zéro zéro zéro zéro"),  # trop grand pour « mille » : chiffres
+    ],
+)
+def test_integers(number, said):
+    assert integer(number) == said
+
+
+def test_integer_digit_by_digit_except_thousands():
+    assert integer("100", digit_by_digit=True) == "unité zéro zéro"
+    assert integer("2400", digit_by_digit=True) == "deux quatre zéro zéro"
+    assert integer("2000", digit_by_digit=True) == "deux mille"
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # manuel §1-E : cap, piste, QNH, transpondeur, radiale toujours chiffre par chiffre
+        ("cap 100", "cap unité zéro zéro"),
+        ("Cap 180", "Cap unité huit zéro"),
+        ("piste 05", "piste zéro cinq"),
+        ("QNH 1022", "Q.N.H unité zéro deux deux"),
+        ("QNH 1000", "Q.N.H mille"),
+        ("transpondeur 2400", "transpondeur deux quatre zéro zéro"),
+        ("transpondeur 2000", "transpondeur deux mille"),
+        ("squawk 7700", "squawk sept sept zéro zéro"),
+        ("radiale 182", "radiale unité huit deux"),
+        ("niveau 100", "niveau cent"),
+        ("niveau 180", "niveau unité huit zéro"),
+        ("Montez 3500 pieds", "Montez trois mille cinq cents pieds"),
+    ],
+)
+def test_numbers_in_context(text, said):
+    assert rule.transform(text) == said
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # manuel §1-F
+        ("118.000", "unité unité huit décimale zéro"),
+        ("118.005", "unité unité huit décimale zéro zéro cinq"),
+        ("118.010", "unité unité huit décimale zéro unité"),
+        ("118.025", "unité unité huit décimale zéro deux cinq"),
+        ("118.050", "unité unité huit décimale zéro cinq"),
+        ("118.100", "unité unité huit décimale unité"),
+        ("118,1", "unité unité huit décimale unité"),  # virgule française
+        ("133.375", "unité trois trois décimale trois sept cinq"),
+        ("30.0", "trois zéro décimale zéro"),
+    ],
+)
+def test_frequencies(text, said):
+    assert rule.transform(text) == said
+
+
+def test_decimal_keeps_zeros_on_request():
+    assert decimal("33", "300", keep_zeros=True) == "trois trois décimale trois zéro zéro"
+
+
+def test_frequency_in_a_sentence():
+    assert say("Contactez Paris 133.375 maintenant.") == (
+        "Contactez Paris unité trois trois décimale trois sept cinq maintenant."
+    )
+
+
+def test_several_frequencies():
+    assert say("251.000, 124.5 et 30.0") == (
+        "deux cinq unité décimale zéro, unité deux quatre décimale cinq et trois zéro décimale zéro"
+    )
+
+
+def test_coordinates_example_from_david():
+    assert say("N30°33.345 E032°45.444") == (
+        "Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, "
+        "Est zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre"
+    )
+
+
+def test_coordinate_decimals_keep_trailing_zeros():
+    assert say("N30°33.300") == "Nord trois zéro degrés trois trois minutes décimale trois zéro zéro"
+
+
+def test_coordinates_degrees_minutes_seconds():
+    assert say("N 41°36'12\" W 041°36'05.5\"") == (
+        "Nord quatre unité degrés trois six minutes unité deux secondes, "
+        "Ouest zéro quatre unité degrés trois six minutes zéro cinq secondes décimale cinq"
+    )
+
+
+@pytest.mark.parametrize(("letter", "name"), [("N", "Nord"), ("S", "Sud"), ("E", "Est"), ("O", "Ouest")])
+def test_hemispheres(letter, name):
+    assert say(f"{letter}12°34") == f"{name} unité deux degrés trois quatre minutes"
+
+
+def test_coordinate_in_a_sentence():
+    assert say("Cible en N42°10.5 E041°52.75, au sol.") == (
+        "Cible en Nord quatre deux degrés unité zéro minutes décimale cinq, "
+        "Est zéro quatre unité degrés cinq deux minutes décimale sept cinq, au sol."
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # manuel §1-E : température, vent, cap
+        ("-15°C", "moins unité cinq degrés"),
+        ("0°C", "zéro degrés"),
+        ("vent 180°", "vent unité huit zéro degrés"),
+    ],
+)
+def test_degrees_and_minus(text, said):
+    assert say(text) == said
+
+
+def test_hyphen_between_letters_and_numbers():
+    assert say("Enfield 1-1, F-16, SA-6") == "Enfield unité unité, F unité six, S.A six"
+
+
+def test_hyphen_between_words_is_kept():
+    assert say("porte-avions") == "porte-avions"
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("VEAF", "V.E.A.F"),
+        ("Ici VEAF Missions", "Ici V.E.A.F Missions"),
+        ("en VHF ou en UHF.", "en V.H.F ou en U.H.F."),
+        ("FM", "F.M"),
+        ("QNH", "Q.N.H"),
+    ],
+)
+def test_sigles_are_spelled(text, said):
+    assert say(text) == said
+
+
+def test_spell_graphie():
+    assert spell("ILS") == "I.L.S"
+
+
+@pytest.mark.parametrize("word", ["SEAD", "JTAC", "NOTAM", "OK", "AWACS"])
+def test_default_words_are_said_as_words(word):
+    assert say(f"Le {word} arrive") == f"Le {word} arrive"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ATTENTION",  # six majuscules ou plus : un mot écrit en capitales, pas un sigle
+        "Missions",
+        "MiG",  # minuscules mêlées
+        "A",  # une seule lettre
+        "Évitez",
+    ],
+)
+def test_not_sigles(text):
+    assert say(text) == text
+
+
+def test_word_list_is_configurable():
+    custom = RadioSpeech.create(words=["SAM"])
+    assert custom.apply("SAM et SEAD", FR) == "SAM et S.E.A.D"
+
+
+def test_lexicon_replaces_whole_words_before_the_rule():
+    custom = RadioSpeech.create(lexicon={"JTAC": "djé-tac", "Ops": "opérations"})
+    assert custom.apply("JTAC, Ops, JTACS, Opsx", FR) == "djé-tac, opérations, J.T.A.C.S, Opsx"
+
+
+def test_lexicon_output_goes_through_the_rule():
+    custom = RadioSpeech.create(lexicon={"Tbilissi": "Tbilissi 120.2"})
+    assert custom.apply("Tbilissi", FR) == "Tbilissi unité deux zéro décimale deux"
+
+
+def test_french_punctuation_spacing_is_kept():
+    assert say("OK ? Bien : 2 bandits !") == "OK ? Bien : deux bandits !"
+
+
+def test_english_voice_is_untouched():
+    text = "VEAF, contact 251.000, N30°33.345"
+    assert rule.apply(text, EN) == text
+
+
+def test_full_message():
+    assert say("Ici VEAF Missions, contactez le JTAC en VHF sur 133.375, cible N30°33.345 E032°45.444.") == (
+        "Ici V.E.A.F Missions, contactez le JTAC en V.H.F sur unité trois trois décimale trois sept cinq, "
+        "cible Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, "
+        "Est zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre."
+    )
