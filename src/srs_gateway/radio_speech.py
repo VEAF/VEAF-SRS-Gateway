@@ -20,7 +20,7 @@ https://www.sia.aviation-civile.gouv.fr/pub/media/reglementation/file/p/h/phrase
 - Un nombre suivi de « € », « $ » ou « % » (collé ou non) est une quantité, et le symbole se dit en
   mots : « 500€ » → « cinq cents euros », « 50 % » → « cinquante pour cent ».
 - Désignation d'avion ou de système (1 à 3 majuscules, ou un préfixe russe connu, un tiret, un nombre) :
-  les lettres, puis le nombre en mots (décision de David du 2026-12-07) : « A-10 » → « ah dix »,
+  les lettres, puis le nombre en mots (décision de David du 2026-12-07) : « A-10 » → « ah disse »,
   « F-16 » → « èf seize », « SA-6 » → « S-A six ». Une lettre majuscule seule se dit par son nom.
 - Coordonnées MGRS (« 36 S XA 79153 42692 ») : la zone en mots, la bande et le carré en alphabet OTAN,
   easting et northing chiffre par chiffre, avec les silences d'une coordonnée (décision de David du
@@ -367,9 +367,17 @@ def _time(m: re.Match) -> str:
     return f"{said} {cardinal(minutes, feminine=True)}" if minutes else said
 
 
+# Dernier mot d'un nombre dont Piper tait la consonne finale devant une consonne (« un dix repéré » →
+# `dˈi`, « six » → `sˈi`, « huit » → `yˈi`) ; écrit pour qu'il la garde (`dˈis`, `sˈis`, `yˈit`).
+# « disse » choisi à l'écoute par David (WAV 108, 2026-12-07) ; six et huit mesurés sur les phonèmes.
+_FINAL_CONSONANT = {"dix": "disse", "six": "sisse", "huit": "huite"}
+_LAST_NUMBER_WORD_RE = re.compile(r"(?<![^\s-])(dix|six|huit)$")
+
+
 def designation(m: re.Match) -> str:
-    """« A-10 » → « ah dix », « F-16 » → « èf seize », « MiG-29 » → « Mig vingt-neuf », « Su-27 » →
-    « S-U vingt-sept ».
+    """« A-10 » → « ah disse », « F-16 » → « èf seize », « MiG-29 » → « Mig vingt-neuf », « Su-27 » →
+    « S-U vingt-sept ». Le nombre garde sa consonne finale : « disse », « sisse », « huite »
+    (`_FINAL_CONSONANT`) ; c'est un nom, pas une quantité devant un nom.
 
     Une lettre seule se dit par son nom ; des majuscules (« SA ») restent un sigle, épelé ensuite ; un
     préfixe en casse mêlée est dit comme un mot s'il est dans `DESIGNATION_WORDS` (MiG, Yak), épelé sinon.
@@ -381,7 +389,8 @@ def designation(m: re.Match) -> str:
         said = letters
     else:
         said = DESIGNATION_WORDS.get(letters) or spell(letters.upper())
-    return f"{said} {cardinal(int(number))}"
+    number_said = _LAST_NUMBER_WORD_RE.sub(lambda w: _FINAL_CONSONANT[w.group(1)], cardinal(int(number)))
+    return f"{said} {number_said}"
 
 
 def spell(sigle: str) -> str:

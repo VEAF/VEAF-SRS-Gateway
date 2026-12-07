@@ -280,20 +280,20 @@ def test_time_of_day(text, said):
 
 
 def test_hyphen_between_letters_and_numbers():
-    assert say("Enfield 1-1, F-16, SA-6") == "Enfield unité unité, èf seize, S-A six"
+    assert say("Enfield 1-1, F-16, SA-6") == "Enfield unité unité, èf seize, S-A sisse"
 
 
 @pytest.mark.parametrize(
     ("text", "said"),
     [
-        ("Un A-10 repéré", "Un ah dix repéré"),
+        ("Un A-10 repéré", "Un ah disse repéré"),
         ("F-16", "èf seize"),
         ("B-52", "bé cinquante-deux"),
         ("MiG-29", "Mig vingt-neuf"),
         ("Su-27", "S-U vingt-sept"),
         ("Yak-52", "Yak cinquante-deux"),
-        ("Tu-22, An-26, Be-12", "T-U vingt-deux, A-N vingt-six, B-E douze"),
-        ("SA-6", "S-A six"),
+        ("Tu-22, An-26, Be-12", "T-U vingt-deux, A-N vingt-sisse, B-E douze"),
+        ("SA-6", "S-A sisse"),
         ("AH-64", "A-H soixante-quatre"),
         ("deux F-15 en CAP", "deux èf quinze en CAP"),
         ("E-3, KC-135", "euh trois, K-C cent trente-cinq"),
@@ -327,9 +327,9 @@ def test_mgrs(text):
 
 
 def test_mgrs_in_davids_sentence():
-    assert marked("Un A-10 repéré : 36 S XA 79153 42692") == f"Un ah dix repéré : / {MGRS_SAID} / "
+    assert marked("Un A-10 repéré : 36 S XA 79153 42692") == f"Un ah disse repéré : / {MGRS_SAID} / "
     segments = rule.segments("Un A-10 repéré : 36 S XA 79153 42692", FR)
-    assert segments[:5] == ["Un ah dix repéré :", 0.375, "trente-six Sierra", 0.375, "X-ray"]
+    assert segments[:5] == ["Un ah disse repéré :", 0.375, "trente-six Sierra", 0.375, "X-ray"]
     assert segments[5:8] == [0.25, "Alpha", 0.375]
 
 
@@ -403,6 +403,22 @@ def test_nato_alphabet_covers_the_alphabet():
 def test_familiar_elision_of_petit(text):
     assert say(text) == "ça va les ptits clous ?"
     assert say(text.replace("its ", "it ")) == "ça va les ptit clous ?"
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("A-10", "ah disse"),  # choisi par David à l'écoute (WAV 108)
+        ("F-110", "èf cent disse"),
+        ("SA-8", "S-A huite"),
+        ("SA-18", "S-A dix-huite"),
+        ("Su-26", "S-U vingt-sisse"),
+        ("F-15", "èf quinze"),
+        ("SA-17", "S-A dix-sept"),  # « dix » non final : inchangé
+    ],
+)
+def test_designation_number_keeps_its_final_consonant(text, said):
+    assert say(text) == said
 
 
 def test_letter_names_cover_the_alphabet():
