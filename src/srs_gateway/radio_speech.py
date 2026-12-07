@@ -109,6 +109,8 @@ _COORD_PAIR_RES = [re.compile(_COORD + _SEP + _COORD), re.compile(_DCS_LAT + _SE
 _COORD_RES = [re.compile(_COORD), re.compile(_DCS_LAT), re.compile(_DCS_LON)]
 _DEGREES_RE = re.compile(r"(\d)\s?°(?:\s?C\b)?")
 _MINUS_RE = re.compile(r"(?<![\w-])-(?=\d)")
+# Heure du jour : « 14h30 », « 9h05 », « 14 h » (0 à 23 h, minutes facultatives)
+_TIME_RE = re.compile(r"(?<![\w.,])([01]?\d|2[0-3])\s?h\s?([0-5]\d)?(?!\w)")
 _DECIMAL_RE = re.compile(r"(?<![\d.,])(\d+)[.,](\d+)(?![\d]|[.,]\d)")
 # Un entier, avec le tiret qui le colle à un mot : F-16, SA-6, Enfield 1-1 (le tiret disparaît).
 _INTEGER_RE = re.compile(r"(?:(?<=[^\W\d_])-)?(\d+)(?:-(?=\w))?")
@@ -207,6 +209,14 @@ def _coordinate(m: re.Match, offset: int = 0) -> str:
     return Pause.GROUP.join(Pause.SYMBOL.join(g) for g in groups)
 
 
+def _time(m: re.Match) -> str:
+    """« 14h30 » → « quatorze heures trente », « 9h05 » → « neuf heures cinq », « 1h » → « une heure »."""
+    hours = int(m.group(1))
+    said = f"{cardinal(hours, feminine=True)} {'heure' if hours < 2 else 'heures'}"
+    minutes = int(m.group(2) or 0)
+    return f"{said} {cardinal(minutes, feminine=True)}" if minutes else said
+
+
 def spell(sigle: str) -> str:
     """Sigle épelé pour Piper : « V-E-A-F ».
 
@@ -298,6 +308,7 @@ class RadioSpeech:
             text = coord_re.sub(lambda m: f"{group}{_coordinate(m)}{group}", text)
         text = _DEGREES_RE.sub(lambda m: f"{m.group(1)} degrés", text)
         text = _MINUS_RE.sub("moins ", text)
+        text = _TIME_RE.sub(lambda m: f" {_time(m)} ", text)
         source = text  # le mot autour d'un nombre se lit dans le texte d'avant la substitution
         text = _DECIMAL_RE.sub(lambda m: f" {self._decimal(m, source)} ", source)
         source = text

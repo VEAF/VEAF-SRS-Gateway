@@ -216,13 +216,30 @@ def test_degrees_keep_the_space_after():
 @pytest.mark.parametrize(
     ("text", "said"),
     [  # unité collée au nombre
-        ("12h", "douze h"),
-        ("1h", "une h"),
+        ("12km", "douze km"),
+        ("48h", "quarante-huit h"),  # pas une heure du jour : une quantité
         ("F16", "F unité six"),
         ("16F", "unité six F"),
     ],
 )
 def test_letters_stuck_to_numbers(text, said):
+    assert say(text) == said
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # heure du jour
+        ("Décollage à 14h30", "Décollage à quatorze heures trente"),
+        ("14h", "quatorze heures"),
+        ("9h05", "neuf heures cinq"),
+        ("14 h 30", "quatorze heures trente"),
+        ("1h", "une heure"),
+        ("0h21", "zéro heure vingt et une"),
+        ("12h00.", "douze heures."),
+        ("trafic 11 heures", "trafic onze heures"),  # « heures » écrit : règle des quantités
+    ],
+)
+def test_time_of_day(text, said):
     assert say(text) == said
 
 

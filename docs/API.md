@@ -156,6 +156,7 @@ Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), 
 | `N41°36'12"` | « … trois six minutes unité deux secondes » | même règle |
 | `N3645.252 E02536.525` | format DCS sans signe degré (DDMM.mmm, DDDMM.mmm), dit comme `N36°45.252 E025°36.525` ; les décimales sont exigées | même règle |
 | `trafic 11 heures` | « onze heures » : une quantité ; c'est aussi le code horaire du manuel | manuel §1-E |
+| `14h30`, `9h05`, `14h`, `1h` | « quatorze heures trente », « neuf heures cinq », « quatorze heures », « une heure » : une heure de 0 à 23 h, minutes facultatives ; `48h` reste « quarante-huit h » | décision de David (2026-12-07) |
 | `-15°C`, `180°`, `vent 180 degrés` | « moins unité cinq degrés », « unité huit zéro degrés » : un nombre de degrés est un numéro | manuel §1-E |
 | `F-16`, `F16`, `Enfield 1-1`, `Enfield 11` | « F unité six », « Enfield unité unité » : un code ou un indicatif | règle des nombres |
 | `3 bandits`, `1 cible` | « trois bandits », « une cible » : suivi d'un mot, on compte quelque chose | règle des nombres |
