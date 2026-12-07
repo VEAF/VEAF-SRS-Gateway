@@ -74,6 +74,20 @@ close_after_ms = 300          # silence qui ferme une transmission
 history = 50                  # transmissions gardées par serveur, pour GET /activity
 subscriber_queue = 50         # paquets en file par abonné (2 s de voix) ; au-delà, les plus vieux partent
 
+# Client web : un membre du site écoute et parle depuis son navigateur (docs/API.md, « client web »).
+# Le site demande un ticket (POST /web/tickets) avec sa clé ; le navigateur ouvre /web/ws?ticket=…
+# par le nginx du site. Chaque utilisateur web est un client virtuel SRS, « WEB <pseudo> ».
+[web]
+enabled = true
+# ticket_clients = ["site"]   # défaut ; une liste explicite doit nommer des clients [[clients]] existants
+callsign_prefix = "WEB "
+max_sessions = 20             # au total ; mesure : ~0,3 % d'un cœur par auditeur (docs/ETUDE.md §13)
+max_sessions_per_server = 10
+max_radios = 10
+ticket_ttl_s = 60
+max_tx_s = 60                 # émission coupée au-delà
+guard_frequencies_mhz = [243.0, 121.5]   # émission réservée aux tickets « guard » (admins du site)
+
 [tts]
 voices_dir = "/data/voices"   # fichiers <voix>.onnx et <voix>.onnx.json
 cache_dir = "/data/cache"     # messages déjà synthétisés

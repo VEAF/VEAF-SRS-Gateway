@@ -356,7 +356,7 @@ Il montre les noms et les coalitions des deux camps à tout client qui a une cl�
 - Deux relais qui retransmettent le même émetteur sur la même fréquence livrent deux fois le même paquet : un consommateur qui joue le son dédoublonne sur (GUID d'origine, numéro de paquet).
 - `sub.set_frequencies(...)` change les fréquences écoutées ; `sub.close()` termine l'abonnement.
 - `include_own=True` : l'abonné reçoit aussi les paquets de la passerelle (un utilisateur web entendrait ainsi les messages TTS sur sa fréquence).
-  `own_guids` est un ensemble modifiable : l'étape (c) y ajoutera les GUID de ses clients virtuels.
+  `own_guids` est un ensemble modifiable ; l'étape (c) n'y met finalement pas ses clients virtuels (voir « Ajout du 2026-12-07 (quinquies) »).
 - `busy(freq_hz)` dit si quelqu'un d'autre que la passerelle parle sur cette fréquence ; `busy_frequencies()` les liste.
 - Le chiffrement n'est pas filtré : l'abonné reçoit le numéro de clé et décide (le client SRS ne joue un paquet chiffré que si sa radio a la même clé).
 
@@ -367,3 +367,121 @@ Elle n'en fait **pas** une règle d'émission : un message part comme avant, mê
 Option pour plus tard : avant d'émettre, attendre que `busy` soit faux sur toutes les fréquences du message, avec un délai maximal (par exemple 10 s) au-delà duquel le message part quand même.
 Ce que ça change : un message de mission ne couvre plus un pilote en train de parler.
 Ce que ça coûte : un message peut partir en retard ; une fréquence très bavarde le retarde jusqu'au délai maximal.
+
+## Ajout du 2026-12-07 (quinquies) : client web
+
+Un membre VEAF connecté au site écoute et parle sur les fréquences SRS depuis son navigateur.
+Le site demande un ticket à la passerelle ; le navigateur ouvre un WebSocket avec ce ticket, sur l'origine du site (le nginx du site relaie vers la passerelle, qui n'est pas publique).
+Chaque utilisateur web est un client virtuel SRS : les pilotes le voient sous l'indicatif « WEB <pseudo> ».
+
+### Chaîne
+
+```
+Navigateur ──HTTPS──▶ backend du site ──POST /web/tickets (clé du site)──▶ passerelle
+Navigateur ──WSS /srs/ws?ticket=…──▶ nginx du site ──▶ passerelle /web/ws ──UDP──▶ serveur SRS
+```
+
+Le site vérifie les droits avant de demander le ticket (rôle radio, bannissements, limite de débit, garde réservée aux admins).
+La passerelle ne connaît pas les comptes du site : elle applique ce que le ticket dit.
+
+### `POST /web/tickets`
+
+Clé d'un client listé dans `[web] ticket_clients` (défaut : `site`) ; un autre client reçoit 403.
+
+```json
+{"user": "42", "nickname": "Zip", "srs_port": 5002, "transmit": true, "guard": false, "tx_per_minute": 10}
+```
+
+- `user` : identifiant stable de l'utilisateur côté site (1 à 64 caractères parmi `A-Z a-z 0-9 _ . : -`).
+  Un utilisateur a une session à la fois : en ouvrir une seconde ferme la première (code 4409).
+- `nickname` : pseudo, nettoyé (caractères de contrôle retirés, longueur bornée par `max_name_chars` avec le préfixe).
+- `transmit` : droit d'émettre ; `guard` : droit d'émettre sur les fréquences de garde (`guard_frequencies_mhz`, 243.0 et 121.5) ; `tx_per_minute` : émissions par minute, 0 sans limite.
+- Réponse 201 : `{"ticket": "…", "expires_in": 60, "callsign": "WEB Zip"}`.
+  Le ticket sert une fois, dans les `ticket_ttl_s` secondes ; il n'apparaît dans aucun journal.
+- Refus : 400 (champ invalide), 404 (serveur inconnu), 503 (serveur sans réception), 429 (plus de place : `max_sessions` au total ou `max_sessions_per_server` sur ce serveur ; la session que l'utilisateur remplacerait ne compte pas).
+
+### `POST /web/kick` et `GET /web/sessions`
+
+Même règle de clé que les tickets.
+
+- `POST /web/kick` `{"user": "42"}` ferme les sessions de l'utilisateur (code 4410) et annule ses tickets pas encore utilisés ; réponse `{"closed": n}`.
+  Le site l'appelle quand il bannit quelqu'un de la radio.
+- `GET /web/sessions` : `{"sessions": [...], "max_sessions": 20, "max_sessions_per_server": 10}`.
+  Chaque session donne `user`, `callsign`, `srs_port`, `client`, `transmit`, `coalition`, `radios`, `transmitting`, `opened_at` et des compteurs (`down_packets`, `down_bytes`, `dropped_down`, `up_packets`, `up_dropped`, `transmissions`).
+- `GET /health` donne `web_sessions` par serveur.
+
+### WebSocket `/web/ws?ticket=…`
+
+La passerelle accepte la connexion, puis vérifie le ticket ; un refus envoie `{"type": "error", "message": …}` et ferme avec un code :
+
+| Code | Sens |
+|---|---|
+| 4400 | Trame illisible ou message invalide |
+| 4401 | Ticket absent, inconnu, expiré ou déjà servi |
+| 4409 | Remplacée par une autre session du même utilisateur |
+| 4410 | Fermée par le site (`/web/kick`) |
+| 4429 | Plus de place |
+| 4503 | Serveur SRS sans réception |
+| 1001 | Arrêt de la passerelle |
+
+Messages texte (JSON) de la passerelle :
+
+- `hello` : `callsign`, `srs_port`, `transmit`, `guard`, `guard_frequencies_mhz`, `max_radios`, `max_tx_s`, `tx_per_minute`, `connected` (lien de la passerelle avec le serveur SRS).
+- `status` : `connected` change.
+- `tuned` : réponse à `tune`, avec `coalition` et `radios` tels qu'appliqués.
+- `speaker` : `id`, `name`, `coalition` d'un émetteur, envoyé avant sa première trame (et quand son nom change).
+- `tx_denied` : `radio` et `reason`, une émission refusée ou coupée.
+- `error` : `message`, une erreur qui ne ferme pas la connexion (réglage invalide).
+
+Message texte du navigateur : `{"type": "tune", "coalition": 2, "radios": [{"freq_mhz": 251.0, "modulation": "AM"}]}`.
+De 0 à `max_radios` radios ; `coalition` 0, 1 ou 2.
+La radio i du navigateur est la radio i+1 du client virtuel.
+
+Trames binaires (petit-boutiste) :
+
+- Descente : `u8` type (1 = voix), `u16` masque des radios qui entendent, `u32` numéro de l'émetteur (celui du message `speaker`), `u32` bits bas du numéro de paquet SRS, puis une trame Opus telle que reçue (16 kHz, mono, 40 ms).
+- Montée : `u8` type (1), `u8` index de la radio, puis une trame Opus (16 kHz, mono, 40 ms, 1275 octets au plus).
+
+### Écoute
+
+- Une trame descend si l'utilisateur l'entendrait dans SRS : même fréquence (à 500 Hz près), même modulation, en clair.
+  Les paquets chiffrés ne descendent pas : le navigateur n'a pas de clé.
+- Sécurité par coalition : la passerelle lit `COALITION_AUDIO_SECURITY` et `GLOBAL_LOBBY_FREQUENCIES` dans les réglages du serveur.
+  Quand elle est active, l'utilisateur n'entend que sa coalition, sauf sur les fréquences de lobby.
+- La radio qui émet n'entend rien pendant l'émission, comme SRS (`IRL_RADIO_TX`).
+- La voix de l'utilisateur ne lui revient pas ; les doublons (deux relais du même paquet) sont écartés.
+- Les messages de la passerelle (`/say`, `/play`) descendent aussi : un utilisateur web les entend sur sa fréquence.
+
+### Émission
+
+- Une émission commence à la première trame montante et finit après 300 ms sans trame ou quand l'index de radio change.
+- Contrôlée à son début : droit d'émettre, radio réglée, garde, lien SRS, nombre d'émissions par minute.
+  Un refus envoie `tx_denied` avec `reason` parmi `no_right`, `not_tuned`, `frame_too_big`, `guard`, `not_connected`, `rate` ; les trames de cette émission sont jetées.
+- Coupée après `max_tx_s` secondes (`too_long`).
+- La fréquence est figée au début : un `tune` pendant l'émission ne la déplace pas (sinon on pourrait glisser sur la garde après le contrôle).
+- Débit borné à 25 trames par seconde, avec une avance de 10.
+- La passerelle met la trame dans un paquet SRS au nom du client virtuel, sans la décoder.
+
+### Clients virtuels
+
+- Déclarés par `GATEWAY_CLIENT_FULL_UPDATE` sur la connexion d'écoute du serveur, retirés par `GATEWAY_CLIENT_DISCONNECT` ; le serveur les retire aussi quand la connexion d'écoute tombe, et la passerelle les redéclare à la reconnexion.
+- Mesuré contre SRS 2.4.1.0 : un `FULL_UPDATE` sur un GUID déjà connu ne change pas ses radios.
+  Pour un nouveau réglage, la passerelle retire le client virtuel puis le redéclare, 0,5 s après le dernier `tune`, jamais pendant une émission.
+- Les pilotes le voient dans la liste des clients, sous « WEB <pseudo> », dans la coalition choisie.
+- Ses GUID ne sont **pas** dans `own_guids` (contrairement à ce que prévoyait la note de l'interface interne) : un utilisateur web qui parle apparaît dans `/activity` et rend la fréquence occupée pour `busy`, comme un pilote.
+
+### Réglages `[web]`
+
+| Clé | Défaut | Sens |
+|---|---|---|
+| `enabled` | `true` | Client web actif |
+| `ticket_clients` | `["site"]` | Clients de l'API qui demandent des tickets |
+| `callsign_prefix` | `"WEB "` | Préfixe de l'indicatif |
+| `max_sessions` | 20 | Sessions web au total |
+| `max_sessions_per_server` | 10 | Sessions web par serveur SRS |
+| `max_radios` | 10 | Radios par session |
+| `ticket_ttl_s` | 60 | Validité d'un ticket |
+| `max_tx_s` | 60 | Durée maximale d'une émission |
+| `guard_frequencies_mhz` | `[243.0, 121.5]` | Fréquences réservées aux tickets `guard` |
+
+Mesure de charge : `docs/ETUDE.md`, §13.
