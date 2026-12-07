@@ -13,7 +13,7 @@ from .radio_speech import DEFAULT_LEXICON, DEFAULT_PAUSES, DEFAULT_WORDS, Pause,
 ENV_CONFIG = "SRS_GATEWAY_CONFIG"
 ENV_API_KEY = "SRS_GATEWAY_API_KEY"
 DEFAULT_CONFIG = Path("config.toml")
-DEFAULT_VOICE = "en_GB-cori-medium"
+DEFAULT_VOICE = "fr_FR-siwis-medium"
 MIN_KEY_LENGTH = 16
 
 _VOICE_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -64,7 +64,7 @@ class Settings:
     cache_dir: Path = Path("cache")
     cache_max_mb: int = 200
     default_voice: str = DEFAULT_VOICE
-    allowed_voices: list[str] = field(default_factory=lambda: [DEFAULT_VOICE, "fr_FR-siwis-medium"])
+    allowed_voices: list[str] = field(default_factory=lambda: [DEFAULT_VOICE, "en_GB-cori-medium"])
     tts_threads: int = 1
     opus_library: str | None = None
     limits: Limits = field(default_factory=Limits)
@@ -167,7 +167,7 @@ def load_settings(path: Path | None = None) -> Settings:
         p = Path(value) if value else default
         return p if p.is_absolute() else base / p
 
-    allowed = list(tts.get("allowed_voices", [DEFAULT_VOICE, "fr_FR-siwis-medium"]))
+    allowed = list(tts.get("allowed_voices", [DEFAULT_VOICE, "en_GB-cori-medium"]))
     default_voice = tts.get("default_voice", DEFAULT_VOICE)
     for v in [*allowed, default_voice]:
         if not isinstance(v, str) or not _VOICE_NAME.match(v):

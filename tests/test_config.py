@@ -24,8 +24,8 @@ def test_minimal_config_with_key_in_env(tmp_path, monkeypatch):
     assert [(c.id, c.name, c.connections) for c in s.channels] == [("missions", "VEAF Missions", 3)]
     assert s.default_channel == "missions"
     assert s.limits.max_queue == 20
-    assert s.default_voice == "en_GB-cori-medium"
-    assert s.allowed_voices == ["en_GB-cori-medium", "fr_FR-siwis-medium"]
+    assert s.default_voice == "fr_FR-siwis-medium"
+    assert s.allowed_voices == ["fr_FR-siwis-medium", "en_GB-cori-medium"]
     assert s.tts_threads == 1
     assert s.server(5002).host == "srs.veaf.org" and s.server(5102) is None
     assert s.voices_dir == tmp_path / "voices"

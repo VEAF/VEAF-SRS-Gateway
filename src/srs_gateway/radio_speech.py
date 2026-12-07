@@ -3,20 +3,20 @@
 Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), conforme à SERA.14035,
 https://www.sia.aviation-civile.gouv.fr/pub/media/reglementation/file/p/h/phraseo_chap01_2017.pdf
 
-- Chiffres : 1 se dit « unité » (§1-C1). La virgule se dit « décimale » (§1-C1, §1-F).
-- Nombres : chiffre par chiffre, sauf les multiples de cent et de mille (§1-E) : « trois mille cinq
-  cents », « unité deux mille ». Après cap, piste, QNH, transpondeur, radiale, les multiples de cent
-  se disent chiffre par chiffre (§1-E : « cap 100 : unité zéro zéro ») ; ceux de mille restent en
-  mots (« QNH 1000 : mille », « transpondeur 2000 : deux mille »).
-- Nombres décimaux (fréquences, Mach) : partie entière chiffre par chiffre, « décimale », puis les
-  décimales sans les zéros de fin, au moins une (§1-F : 118.000 → « unité unité huit décimale zéro »,
-  118.050 → « … décimale zéro cinq »).
+- Un nombre est soit une quantité, soit un numéro (décision de David du 2026-12-07) :
+  - une quantité se dit en mots : « 10 minutes » → « dix minutes », « 2345 pieds » → « deux mille
+    trois cent quarante-cinq pieds » ;
+  - un numéro (coordonnée, fréquence, cap, QNH, transpondeur, indicatif, code) se dit chiffre par
+    chiffre : 1 se dit « unité » (§1-C1), le zéro de tête se dit, la virgule se dit « décimale »
+    (§1-C1, §1-F).
+  Le mot autour du nombre décide (`RadioSpeech._integer`) ; un niveau de vol suit le manuel §1-E.
+- Fréquences : décimales sans les zéros de fin, au moins une (§1-F : 118.000 → « unité unité huit
+  décimale zéro », 118.050 → « … décimale zéro cinq »).
 - Coordonnées : tout chiffre par chiffre, zéros de tête compris, décimales toutes dites (décision de
   David du 2026-12-07) : N30°33.345 → « Nord trois zéro degrés trois trois minutes décimale trois
   quatre cinq ». Dites lentement, pour laisser au pilote le temps de noter : un silence entre deux
   symboles, un plus long entre deux groupes (hémisphère, degrés, minutes, décimales, secondes), un plus
   long encore entre la latitude et la longitude (décision de David du 2026-12-07).
-- Code horaire : « 11 heures » → « onze heures » (§1-E, exception à la règle des chiffres).
 - Sigles (2 à 5 majuscules) : épelés (§1-C2, §1-D), sauf ceux de la liste des mots.
 
 La règle ne vaut que pour les voix françaises : elle produit des mots français.
@@ -29,7 +29,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-RULE_VERSION = 2
+RULE_VERSION = 3
 
 
 class Pause(StrEnum):
@@ -56,8 +56,8 @@ DEFAULT_WORDS = ("SEAD", "JTAC", "NOTAM", "OK", "AWACS")
 # Remplacements par défaut, choisis à l'oreille par David (2026-12-07) : Piper dit « jeutac » sinon.
 DEFAULT_LEXICON = {"JTAC": "jitac"}
 
-# Mots après lesquels un nombre se dit toujours chiffre par chiffre (manuel §1-E).
-_DIGIT_KEYWORDS = {
+# Mot avant le nombre qui en fait un numéro (décision de David ; manuel §1-E pour piste et radiale).
+_NUMBER_BEFORE = {
     "cap",
     "heading",
     "piste",
@@ -70,6 +70,20 @@ _DIGIT_KEYWORDS = {
     "radiale",
     "radial",
 }
+# Niveau de vol : chiffre par chiffre, sauf les multiples de cent (manuel §1-E : « niveau 100 : cent »,
+# « niveau 180 : unité huit zéro »).
+_FLIGHT_LEVEL = {"niveau", "fl"}
+# Mot après le nombre qui en fait une quantité (décision de David), avec les abréviations courantes.
+_QUANTITY_AFTER = {
+    *("pied", "pieds", "ft", "mètre", "mètres", "m", "nœud", "nœuds", "noeud", "noeuds", "kt", "kts"),
+    *("minute", "minutes", "min", "mn", "seconde", "secondes", "s", "sec", "heure", "heures", "h"),
+    *("mille", "milles", "nm", "nautique", "nautiques", "km", "kilomètre", "kilomètres"),
+}
+# Mot après le nombre qui en fait un numéro : un angle ou une température se dit chiffre par chiffre
+# (manuel §1-E : « cap 180 : unité huit zéro », « 18 °C : unité huit »).
+_NUMBER_AFTER = {"degré", "degrés"}
+# Quantités au féminin : « 1 minute » → « une minute ».
+_FEMININE = {"minute", "minutes", "min", "seconde", "secondes", "heure", "heures", "h", "cible", "cibles"}
 
 # « Est » seul, Piper le dit comme le verbe (« è ») : « Èst » se dit [ɛst] (mesuré le 2026-12-07).
 _HEMISPHERES = {"N": "Nord", "S": "Sud", "E": "Èst", "W": "Ouest", "O": "Ouest"}
@@ -88,12 +102,12 @@ _COORD_PAIR_RES = [re.compile(_COORD + _SEP + _COORD), re.compile(_DCS_LAT + _SE
 _COORD_RES = [re.compile(_COORD), re.compile(_DCS_LAT), re.compile(_DCS_LON)]
 _DEGREES_RE = re.compile(r"(\d)\s?°(?:\s?C\b)?")
 _MINUS_RE = re.compile(r"(?<![\w-])-(?=\d)")
-_HYPHEN_RE = re.compile(r"(?<=\w)-(?=\d)|(?<=\d)-(?=\w)")  # F-16, SA-6, Enfield 1-1
 _DECIMAL_RE = re.compile(r"(?<![\d.,])(\d+)[.,](\d+)(?![\d]|[.,]\d)")
-_INTEGER_RE = re.compile(r"\d+")
-_CLOCK_RE = re.compile(r"(?<![\d.,])(1[0-2]|0?[1-9])(?=\s*heures?\b)")
-_CLOCK = ("", "une", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix", "onze", "douze")
-_WORD_BEFORE_RE = re.compile(r"([A-Za-zÀ-ÿ]+)\W*$")
+# Un entier, avec le tiret qui le colle à un mot : F-16, SA-6, Enfield 1-1 (le tiret disparaît).
+_INTEGER_RE = re.compile(r"(?:(?<=[^\W\d_])-)?(\d+)(?:-(?=\w))?")
+_WORD_BEFORE_RE = re.compile(r"([^\W\d_]+)\W*$")
+_WORD_AFTER_RE = re.compile(r"^[^\S\n]*([^\W\d_]+)")
+_LETTERS_BEFORE_RE = re.compile(r"([^\W\d_]+)-?$")
 _SIGLE_RE = re.compile(r"(?<![\w.])[A-Z]{2,5}(?![\w])")
 _SPACES_RE = re.compile(r"[ \t]{2,}")
 
@@ -103,29 +117,63 @@ def digits(number: str) -> str:
     return " ".join(DIGITS[int(d)] for d in number)
 
 
-def _hundreds(n: int) -> str:
-    """Multiple de cent, au moins 100 et moins de 100 000 : « deux cents », « unité deux mille »."""
-    thousands, hundreds = divmod(n, 1000)
-    hundreds //= 100
+_UNITS = (
+    *("zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix"),
+    *("onze", "douze", "treize", "quatorze", "quinze", "seize"),
+)
+_TENS = {2: "vingt", 3: "trente", 4: "quarante", 5: "cinquante", 6: "soixante"}
+MAX_CARDINAL = 999_999_999
+
+
+def _below_100(n: int) -> str:
+    if n <= 16:
+        return _UNITS[n]
+    if n < 20:
+        return f"dix-{_UNITS[n - 10]}"
+    if n < 70:
+        tens, unit = divmod(n, 10)
+        return _TENS[tens] + ("" if unit == 0 else " et un" if unit == 1 else f"-{_UNITS[unit]}")
+    if n < 80:
+        return "soixante et onze" if n == 71 else f"soixante-{_below_100(n - 60)}"
+    return "quatre-vingts" if n == 80 else f"quatre-vingt-{_below_100(n - 80)}"
+
+
+def _below_1000(n: int, final: bool) -> str:
+    """`final` : rien ne suit (« deux cents », « quatre-vingts ») ; sinon « deux cent mille »."""
+    hundreds, rest = divmod(n, 100)
+    if hundreds == 0:
+        words = _below_100(rest)
+        return words[:-1] if not final and words.endswith("vingts") else words
+    head = "cent" if hundreds == 1 else f"{_UNITS[hundreds]} cent"
+    if rest:
+        return f"{head} {_below_1000(rest, final)}"
+    return f"{head}s" if final and hundreds > 1 else head
+
+
+def cardinal(n: int, feminine: bool = False) -> str:
+    """Un entier en toutes lettres, orthographe traditionnelle : 2345 → « deux mille trois cent
+    quarante-cinq ». Au-delà de `MAX_CARDINAL`, chiffre par chiffre."""
+    if n > MAX_CARDINAL:
+        return digits(str(n))
+    if n == 0:
+        return "zéro"
+    millions, rest = divmod(n, 1_000_000)
+    thousands, units = divmod(rest, 1000)
     parts = []
-    if thousands == 1:
-        parts.append("mille")
-    elif thousands:
-        parts.append(f"{digits(str(thousands))} mille")
-    if hundreds == 1:
-        parts.append("cent")
-    elif hundreds:
-        parts.append(f"{digits(str(hundreds))} cents")
-    return " ".join(parts)
+    if millions:
+        parts.append(f"{_below_1000(millions, False)} million{'s' if millions > 1 else ''}")
+    if thousands:
+        parts.append("mille" if thousands == 1 else f"{_below_1000(thousands, False)} mille")
+    if units:
+        parts.append(_below_1000(units, True))
+    words = " ".join(parts)
+    return f"{words}e" if feminine and words.endswith("un") else words
 
 
-def integer(number: str, digit_by_digit: bool = False) -> str:
-    """Un entier selon le manuel §1-E. `digit_by_digit` : cap, QNH… (seuls les milliers restent en mots)."""
+def flight_level(number: str) -> str:
+    """Niveau de vol, manuel §1-E : chiffre par chiffre, sauf un multiple de cent (« niveau 100 : cent »)."""
     n = int(number)
-    step = 1000 if digit_by_digit else 100
-    if not number.startswith("0") and 100 <= n < 100_000 and n % step == 0:
-        return _hundreds(n)
-    return digits(number)
+    return cardinal(n) if n and n % 100 == 0 and not number.startswith("0") else digits(number)
 
 
 def decimal(whole: str, fraction: str, keep_zeros: bool = False) -> str:
@@ -243,10 +291,9 @@ class RadioSpeech:
             text = coord_re.sub(lambda m: f"{group}{_coordinate(m)}{group}", text)
         text = _DEGREES_RE.sub(lambda m: f"{m.group(1)} degrés", text)
         text = _MINUS_RE.sub("moins ", text)
-        text = _HYPHEN_RE.sub(" ", text)
-        text = _DECIMAL_RE.sub(lambda m: f" {decimal(m.group(1), m.group(2))} ", text)
-        text = _CLOCK_RE.sub(lambda m: _CLOCK[int(m.group(1))], text)
-        source = text  # le mot qui précède un nombre se lit dans le texte d'avant la substitution
+        source = text  # le mot autour d'un nombre se lit dans le texte d'avant la substitution
+        text = _DECIMAL_RE.sub(lambda m: f" {self._decimal(m, source)} ", source)
+        source = text
         text = _INTEGER_RE.sub(lambda m: f" {self._integer(m, source)} ", source)
         text = _SIGLE_RE.sub(lambda m: m.group(0) if m.group(0) in self.words else spell(m.group(0)), text)
         text = _SPACES_RE.sub(" ", text)
@@ -254,10 +301,62 @@ class RadioSpeech:
         return re.sub(r" ([,.])", r"\1", text).strip()
 
     @staticmethod
-    def _integer(m: re.Match, text: str) -> str:
-        before = _WORD_BEFORE_RE.search(text[max(0, m.start() - 40) : m.start()])  # fenêtre bornée
-        keyword = before is not None and before.group(1).lower() in _DIGIT_KEYWORDS
-        return integer(m.group(0), digit_by_digit=keyword)
+    def _context(text: str, start: int, end: int) -> tuple[str, str, str, str]:
+        """Le mot avant, le mot après (en minuscules), et les lettres collées avant et après le nombre.
+        Fenêtres bornées : le coût ne dépend pas de la longueur du texte."""
+        window_before = text[max(0, start - 40) : start]
+        window_after = text[end : end + 40]
+        before = _WORD_BEFORE_RE.search(window_before)
+        after = _WORD_AFTER_RE.search(window_after)
+        glued_before = _LETTERS_BEFORE_RE.search(window_before)
+        glued_after = re.match(r"[^\W\d_]+", window_after)
+        return (
+            before.group(1).lower() if before else "",
+            after.group(1).lower() if after else "",
+            glued_before.group(1) if glued_before else "",
+            glued_after.group(0) if glued_after else "",
+        )
+
+    @classmethod
+    def _decimal(cls, m: re.Match, text: str) -> str:
+        """Un nombre décimal : une quantité (« 1,5 km » → « un virgule cinq km ») ou un numéro."""
+        _, after, _, glued_after = cls._context(text, m.start(), m.end())
+        if (glued_after or after).lower() in _QUANTITY_AFTER:
+            fraction = m.group(2).rstrip("0") or "0"
+            zeros = len(fraction) - len(fraction.lstrip("0"))  # 1,05 → « un virgule zéro cinq »
+            tail = ["zéro"] * zeros + ([cardinal(int(fraction))] if int(fraction) else [])
+            return f"{cardinal(int(m.group(1)))} virgule {' '.join(tail) or 'zéro'}"
+        return decimal(m.group(1), m.group(2))
+
+    @classmethod
+    def _integer(cls, m: re.Match, text: str) -> str:
+        """Un entier : quantité en mots, ou numéro chiffre par chiffre (`docs/API.md`, « Parler radio »)."""
+        number = m.group(1)
+        before, after, glued_before, glued_after = cls._context(text, m.start(1), m.end(1))
+        start = m.start(1)  # « 1-1 » : le second nombre suit un tiret collé, c'est aussi un code
+        hyphen = m.group(0).endswith("-") or (
+            start >= 2 and text[start - 1] == "-" and text[start - 2].isalnum()
+        )
+        if glued_before.lower() in _FLIGHT_LEVEL or (not glued_before and before in _FLIGHT_LEVEL):
+            return flight_level(number)
+        if glued_before or hyphen or (number.startswith("0") and len(number) > 1):
+            return digits(number)  # code (F-16, 37T, Enfield 1-1) ou zéro de tête
+        if glued_after:
+            unit = glued_after.lower()
+            return (
+                cardinal(int(number), feminine=unit in _FEMININE)
+                if unit in _QUANTITY_AFTER
+                else digits(number)
+            )
+        if before in _NUMBER_BEFORE:
+            return digits(number)
+        if after in _QUANTITY_AFTER:
+            return cardinal(int(number), feminine=after in _FEMININE)
+        if after in _NUMBER_AFTER or before == "sur":
+            return digits(number)
+        if after:  # suivi d'un mot : on compte quelque chose (« 3 bandits »)
+            return cardinal(int(number), feminine=after in _FEMININE)
+        return digits(number)  # seul : un numéro (« Mission 12 », « Enfield 11 »)
 
     def _lexicon_re(self) -> re.Pattern:
         alternatives = "|".join(re.escape(w) for w in sorted(self.lexicon, key=len, reverse=True))

@@ -127,7 +127,7 @@ Le texte de `/say` est synthétisé après la réponse `202` : une synthèse qui
 | `channel` | Un identifiant de `[[channels]]` de la configuration ; absent = `default_channel` (`missions`) |
 | `name` | Au plus 64 caractères ; absent ou vide = nom du canal ; sert aux journaux seulement |
 | `text` | Non vide, au plus `max_text_chars` (1 000 par défaut) après nettoyage |
-| `voice` | Une voix de `allowed_voices` présente sur le disque ; absent = `default_voice` (`en_GB-cori-medium`) |
+| `voice` | Une voix de `allowed_voices` présente sur le disque ; absent = `default_voice` (`fr_FR-siwis-medium`) |
 | `position` | `lat` entre -90 et 90, `lon` entre -180 et 180, `alt` en mètres (0 par défaut) |
 | `file` | MP3 ou OGG (Vorbis ou Opus), reconnu à ses premiers octets ; coupé à `max_audio_seconds` (180 s) |
 
@@ -137,7 +137,7 @@ Un `400` ne renvoie jamais le texte reçu : il peut venir d'un marqueur F10.
 
 ### Parler radio
 
-Avant la synthèse, la passerelle réécrit le texte comme un opérateur le dirait à la radio : c'est la règle « parler radio » (`src/srs_gateway/radio_speech.py`, version 2).
+Avant la synthèse, la passerelle réécrit le texte comme un opérateur le dirait à la radio : c'est la règle « parler radio » (`src/srs_gateway/radio_speech.py`, version 3).
 Elle vaut pour tous les canaux et toutes les requêtes `/say` dont la voix est française (`fr_…`).
 Avec une voix d'une autre langue, le texte part tel quel : la règle produit des mots français.
 Le contrat ne change pas : le champ `text` reste le texte écrit, et les journaux gardent ce texte-là.
@@ -147,17 +147,18 @@ Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), 
 
 | Écrit | Dit | Source |
 |---|---|---|
-| `1` | « unité » | manuel §1-C1 |
-| `150`, `455`, `060` | « unité cinq zéro », « quatre cinq cinq », « zéro six zéro » : chiffre par chiffre | manuel §1-E |
-| `100`, `200`, `3500`, `12000` | « cent », « deux cents », « trois mille cinq cents », « unité deux mille » : les multiples de cent et de mille en mots | manuel §1-E |
-| `cap 100`, `piste 05`, `QNH 1022`, `transpondeur 2400` | chiffre par chiffre même pour un multiple de cent ; les milliers restent en mots (`QNH 1000` : « mille ») | manuel §1-E |
+| `1` dans un numéro | « unité » | manuel §1-C1 |
+| `cap 060`, `piste 31`, `QNH 1013`, `transpondeur 2000`, `squawk 7700`, `radiale 182` | un numéro, chiffre par chiffre, zéro de tête compris : « zéro six zéro », « trois unité », « unité zéro unité trois », « deux zéro zéro zéro » | manuel §1-E ; décision de David (2026-12-07) pour `QNH 1000` et `transpondeur 2000`, dits chiffre par chiffre et non « mille » |
+| `10 minutes`, `2345 pieds`, `250 nœuds`, `15 nm`, `1 minute` | une quantité, en mots : « dix minutes », « deux mille trois cent quarante-cinq pieds », « deux cent cinquante nœuds », « quinze nm », « une minute » | décision de David (2026-12-07) |
+| `niveau 100`, `niveau 180`, `FL350` | « cent », « unité huit zéro », « trois cinq zéro » : chiffre par chiffre, sauf un multiple de cent dit en mots | manuel §1-E (« niveau 100 : niveau cent », « niveau 180 : niveau unité huit zéro ») |
 | `118.000`, `118.050`, `118,1` | « unité unité huit décimale zéro », « … décimale zéro cinq », « … décimale unité » : les zéros de fin tombent, une décimale reste | manuel §1-F |
 | `N30°33.345 E032°45.444` | « Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, Est zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre » | décision de David (2026-12-07) ; dite lentement, voir plus bas |
 | `N41°36'12"` | « … trois six minutes unité deux secondes » | même règle |
 | `N3645.252 E02536.525` | format DCS sans signe degré (DDMM.mmm, DDDMM.mmm), dit comme `N36°45.252 E025°36.525` ; les décimales sont exigées | même règle |
-| `trafic 11 heures` | « onze heures » : le code horaire, de 1 à 12, se dit en mots | manuel §1-E |
-| `-15°C`, `180°` | « moins unité cinq degrés », « unité huit zéro degrés » | manuel §1-E |
-| `F-16`, `Enfield 1-1` | « F unité six », « Enfield unité unité » | règle des nombres |
+| `trafic 11 heures` | « onze heures » : une quantité ; c'est aussi le code horaire du manuel | manuel §1-E |
+| `-15°C`, `180°`, `vent 180 degrés` | « moins unité cinq degrés », « unité huit zéro degrés » : un nombre de degrés est un numéro | manuel §1-E |
+| `F-16`, `F16`, `Enfield 1-1`, `Enfield 11` | « F unité six », « Enfield unité unité » : un code ou un indicatif | règle des nombres |
+| `3 bandits`, `1 cible` | « trois bandits », « une cible » : suivi d'un mot, on compte quelque chose | règle des nombres |
 | `VEAF`, `VHF` | épelés : « V, E, A, F » | manuel §1-C2 et §1-D |
 | `SEAD`, `NOTAM`, `OK`, `AWACS` | comme un mot | liste `speech.words` |
 | `JTAC` | « jitac » (sinon Piper dit « jeutac ») | lexique par défaut, choisi à l'oreille par David |
@@ -165,7 +166,10 @@ Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), 
 Ce que le manuel ne tranche pas, décidé ici :
 
 - **Un sigle, c'est 2 à 5 majuscules sans accent, seules** (pas collées à une minuscule : `MiG` reste un mot). Un mot de 6 majuscules ou plus (« ATTENTION ») se lit comme un mot : c'est un mot écrit en capitales, pas un sigle. Raison : un message de mission écrit en capitales ne doit pas être épelé mot à mot ; les sigles de la radio tiennent en 5 lettres.
-- **Tout nombre suit le manuel**, pas seulement les fréquences et les coordonnées : « Mission 3 » devient « Mission trois », « 10 minutes » devient « unité zéro minutes ». Raison : c'est la règle générale du manuel (§1-E), et elle évite de deviner ce qu'est un nombre « aéronautique ».
+- **Une quantité se dit en mots, un numéro chiffre par chiffre** (décision de David du 2026-12-07). Un nombre est une quantité quand il est suivi d'une unité (pieds, ft, mètres, nœuds, kt, minutes, secondes, heures, milles, nm, km, collée ou non : `12km`, `1h`). Un nombre est un numéro quand il suit un mot de numéro (cap, piste, QNH, QFE, transpondeur, squawk, code, radiale, « sur »), quand il a un zéro de tête, quand il est collé à des lettres devant (`F16`) ou relié par un tiret (`1-1`), ou quand il est suivi de « degrés ». Le niveau suit le manuel : chiffre par chiffre, sauf un multiple de cent. Les mots de quantité au féminin (minute, seconde, heure, cible) font « une », « vingt et une ».
+- **Un nombre sans unité ni mot de numéro** : suivi d'un mot, c'est une quantité (« 3 bandits » : on compte quelque chose) ; seul ou en fin de phrase, c'est un numéro (« Enfield 11 », « Mission 12 »). Raison : un nombre isolé, dans un message de mission, est presque toujours un indicatif ou un repère ; un nombre devant un nom compte ce nom. Pour forcer l'autre lecture, écrire l'unité ou le mot de numéro.
+- **Un nombre décimal est un numéro** (`118.050` : « décimale zéro cinq »), sauf suivi d'une unité : `1,05 km` se dit « un virgule zéro cinq km ».
+- **Au-delà de 999 999 999**, un nombre se dit chiffre par chiffre, même devant une unité.
 - **Les décimales d'une coordonnée se disent toutes**, zéros de fin compris : elles portent la précision. Celles d'une fréquence ou d'un Mach suivent le manuel §1-F (zéros de fin omis).
 - **Le point et la virgule sont tous deux des séparateurs décimaux** : `118.1` et `118,1` se disent pareil. Ne pas écrire de séparateur de milliers (`3,500` se dirait « trois décimale cinq »).
 - **« Est » s'écrit « Èst » pour Piper** : écrit « Est », la voix le prononce comme le verbe (« è »).

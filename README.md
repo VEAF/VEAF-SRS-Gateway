@@ -31,8 +31,8 @@ Licence : GPL-3.0 (voir `LICENSE`).
 
 | Sujet | Choix | Raison |
 |---|---|---|
-| Voix par défaut | `en_GB-cori-medium` (Piper) | L'exe actuel parle en `en-GB`, voix féminine, par défaut. Cori est une voix féminine britannique de qualité medium, entraînée sur des enregistrements LibriVox du domaine public (jeu de données Hi-Fi TTS, licence CC BY 4.0). |
-| Voix française | `fr_FR-siwis-medium` | Celle du spike S1. |
+| Voix par défaut | `fr_FR-siwis-medium` (Piper) | Les messages de VEAF sont en français, et la règle « parler radio » ne s'applique qu'aux voix françaises. Celle du spike S1. |
+| Voix anglaise | `en_GB-cori-medium` | Le défaut de l'exe actuel (`en-GB`, voix féminine). Cori est une voix féminine britannique de qualité medium, entraînée sur des enregistrements LibriVox du domaine public (jeu de données Hi-Fi TTS, licence CC BY 4.0). Choisie par `voice`. |
 | Rééchantillonnage | Filtre polyphase à sinus cardinal fenêtré, en NumPy | Piper sort du 22 050 Hz, SRS veut du 16 kHz. Même méthode que `scipy.signal.resample_poly`, sans ajouter SciPy. Écart à une sinusoïde idéale < 1 %, repliement atténué de plus de 40 dB (tests). |
 | Décodage MP3/OGG | `ffmpeg` du système | Paquet Debian compilé pour le x86-64 de base : sûr sur le CPU kvm64 de docker2, contrairement à une roue pip dont on ne connaît pas les options de compilation. Décode MP3, Vorbis et Opus, et rééchantillonne en 16 kHz mono en un seul passage. Le format est imposé (`-f mp3` ou `-f ogg`) d'après les premiers octets : ffmpeg ne devine aucun autre format. |
 | Opus | `libopus0` du système, par ctypes | Même réglage que SRS : 16 kHz, mono, mode VoIP, trames de 40 ms. |

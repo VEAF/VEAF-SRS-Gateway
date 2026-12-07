@@ -56,8 +56,8 @@ host = "srs.veaf.org"
 voices_dir = "/data/voices"   # fichiers <voix>.onnx et <voix>.onnx.json
 cache_dir = "/data/cache"     # messages déjà synthétisés
 cache_max_mb = 200
-default_voice = "en_GB-cori-medium"
-allowed_voices = ["en_GB-cori-medium", "fr_FR-siwis-medium"]
+default_voice = "fr_FR-siwis-medium"
+allowed_voices = ["fr_FR-siwis-medium", "en_GB-cori-medium"]
 threads = 1                   # CPU kvm64 partagé avec DCS : un seul thread
 
 [limits]

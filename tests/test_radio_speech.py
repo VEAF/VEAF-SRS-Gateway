@@ -2,7 +2,7 @@
 
 import pytest
 
-from srs_gateway.radio_speech import Pause, RadioSpeech, decimal, digits, integer, spell
+from srs_gateway.radio_speech import Pause, RadioSpeech, cardinal, decimal, digits, flight_level, spell
 
 FR, EN = "fr_FR-siwis-medium", "en_GB-cori-medium"
 rule = RadioSpeech.create()
@@ -20,51 +20,114 @@ def test_digits_one_is_unite_and_leading_zero_is_said():
 
 @pytest.mark.parametrize(
     ("number", "said"),
-    [  # manuel §1-E
-        ("150", "unité cinq zéro"),
-        ("455", "quatre cinq cinq"),
-        ("3500", "trois mille cinq cents"),
-        ("12000", "unité deux mille"),
-        ("1000", "mille"),
-        ("1500", "mille cinq cents"),
-        ("100", "cent"),
-        ("200", "deux cents"),
-        ("993", "neuf neuf trois"),
-        ("250", "deux cinq zéro"),
-        ("45", "quatre cinq"),
-        ("060", "zéro six zéro"),  # zéro de tête : chiffre par chiffre
-        ("0", "zéro"),
-        ("100000", "unité zéro zéro zéro zéro zéro"),  # trop grand pour « mille » : chiffres
+    [  # orthographe traditionnelle
+        (0, "zéro"),
+        (1, "un"),
+        (16, "seize"),
+        (17, "dix-sept"),
+        (21, "vingt et un"),
+        (71, "soixante et onze"),
+        (77, "soixante-dix-sept"),
+        (80, "quatre-vingts"),
+        (81, "quatre-vingt-un"),
+        (91, "quatre-vingt-onze"),
+        (100, "cent"),
+        (200, "deux cents"),
+        (201, "deux cent un"),
+        (1000, "mille"),
+        (2000, "deux mille"),
+        (3500, "trois mille cinq cents"),
+        (2345, "deux mille trois cent quarante-cinq"),
+        (80000, "quatre-vingt mille"),
+        (200000, "deux cent mille"),
+        (1_000_000, "un million"),
+        (2_300_000, "deux millions trois cent mille"),
     ],
 )
-def test_integers(number, said):
-    assert integer(number) == said
+def test_cardinal(number, said):
+    assert cardinal(number) == said
 
 
-def test_integer_digit_by_digit_except_thousands():
-    assert integer("100", digit_by_digit=True) == "unité zéro zéro"
-    assert integer("2400", digit_by_digit=True) == "deux quatre zéro zéro"
-    assert integer("2000", digit_by_digit=True) == "deux mille"
+def test_cardinal_feminine_and_too_big():
+    assert cardinal(1, feminine=True) == "une"
+    assert cardinal(21, feminine=True) == "vingt et une"
+    assert cardinal(1_000_000_000) == "unité zéro zéro zéro zéro zéro zéro zéro zéro zéro"
+
+
+@pytest.mark.parametrize(
+    ("number", "said"),
+    [  # manuel §1-E : niveau 100 « cent », niveau 180 « unité huit zéro »
+        ("100", "cent"),
+        ("200", "deux cents"),
+        ("180", "unité huit zéro"),
+        ("350", "trois cinq zéro"),
+        ("050", "zéro cinq zéro"),
+    ],
+)
+def test_flight_level(number, said):
+    assert flight_level(number) == said
 
 
 @pytest.mark.parametrize(
     ("text", "said"),
-    [  # manuel §1-E : cap, piste, QNH, transpondeur, radiale toujours chiffre par chiffre
+    [  # un numéro se dit chiffre par chiffre (manuel §1-E : cap, piste, QNH, transpondeur, radiale)
         ("cap 100", "cap unité zéro zéro"),
         ("Cap 180", "Cap unité huit zéro"),
         ("piste 05", "piste zéro cinq"),
+        ("piste 31", "piste trois unité"),
         ("QNH 1022", "Q.N.H unité zéro deux deux"),
-        ("QNH 1000", "Q.N.H mille"),
+        ("QNH 1000", "Q.N.H unité zéro zéro zéro"),
         ("transpondeur 2400", "transpondeur deux quatre zéro zéro"),
-        ("transpondeur 2000", "transpondeur deux mille"),
+        ("transpondeur 2000", "transpondeur deux zéro zéro zéro"),
         ("squawk 7700", "squawk sept sept zéro zéro"),
         ("radiale 182", "radiale unité huit deux"),
-        ("niveau 100", "niveau cent"),
-        ("niveau 180", "niveau unité huit zéro"),
-        ("Montez 3500 pieds", "Montez trois mille cinq cents pieds"),
+        ("contactez sur 30", "contactez sur trois zéro"),
+        ("Enfield 11", "Enfield unité unité"),  # nombre seul : un indicatif
+        ("Mission 12", "Mission unité deux"),
+        ("Enfield 1-1 contactez", "Enfield unité unité contactez"),
+        ("2-4 en vue", "deux quatre en vue"),
+        ("vent 180 degrés", "vent unité huit zéro degrés"),
+        ("cap 060 pour 10 minutes", "cap zéro six zéro pour dix minutes"),
     ],
 )
-def test_numbers_in_context(text, said):
+def test_numbers_said_digit_by_digit(text, said):
+    assert rule.transform(text) == said
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # manuel §1-E : niveau
+        ("niveau 100", "niveau cent"),
+        ("niveau 180", "niveau unité huit zéro"),
+        ("FL350", "F.L trois cinq zéro"),
+        ("FL 100", "F.L cent"),
+    ],
+)
+def test_flight_levels_in_context(text, said):
+    assert rule.transform(text) == said
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # une quantité se dit en mots
+        ("10 minutes", "dix minutes"),
+        ("1 minute", "une minute"),
+        ("21 heures", "vingt et une heures"),
+        ("trafic 11 heures", "trafic onze heures"),  # code horaire, manuel §1-E
+        ("Montez 3500 pieds", "Montez trois mille cinq cents pieds"),
+        ("2345 pieds", "deux mille trois cent quarante-cinq pieds"),
+        ("3500 ft", "trois mille cinq cents ft"),
+        ("à 15 nm", "à quinze nm"),
+        ("250 nœuds", "deux cent cinquante nœuds"),
+        ("12km", "douze km"),
+        ("3 bandits", "trois bandits"),  # nombre suivi d'un mot : on compte
+        ("1 bandit", "un bandit"),
+        ("1 cible", "une cible"),
+        ("1,05 km", "un virgule zéro cinq km"),
+        ("2,5 nm", "deux virgule cinq nm"),
+    ],
+)
+def test_quantities_said_in_words(text, said):
     assert rule.transform(text) == said
 
 
@@ -152,15 +215,14 @@ def test_degrees_keep_the_space_after():
 
 @pytest.mark.parametrize(
     ("text", "said"),
-    [  # manuel §1-E : code horaire
-        ("trafic 11 heures", "trafic onze heures"),
-        ("bandit à 2 heures", "bandit à deux heures"),
-        ("1 heure", "une heure"),
-        ("12h", "unité deux h"),  # « heures » pas écrit : règle des chiffres
-        ("13 heures", "unité trois heures"),  # pas une position horaire
+    [  # unité collée au nombre
+        ("12h", "douze h"),
+        ("1h", "une h"),
+        ("F16", "F unité six"),
+        ("16F", "unité six F"),
     ],
 )
-def test_clock_code(text, said):
+def test_letters_stuck_to_numbers(text, said):
     assert say(text) == said
 
 
