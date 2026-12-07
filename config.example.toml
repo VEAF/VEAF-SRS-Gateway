@@ -41,6 +41,7 @@ connections = 3
 # connections = 2               # messages envoyés par le site lui-même ; chaque utilisateur web aura son propre client virtuel Gateway à l'étape (c)
 
 # Un bloc par serveur SRS. Les requêtes désignent le serveur par srs_port.
+# receive = false : pas de connexion d'écoute sur ce serveur (défaut : true).
 [[servers]]
 srs_port = 5002
 host = "srs.veaf.org"
@@ -64,6 +65,14 @@ host = "srs.veaf.org"
 [[servers]]
 srs_port = 5502
 host = "srs.veaf.org"
+
+# Réception : une connexion d'écoute (drapeau SRS Gateway) par serveur, qui reçoit toutes les transmissions.
+# Aucun audio n'est gardé : seulement les transmissions en cours et les dernières (métadonnées), en mémoire.
+[reception]
+name = "VEAF Écoute"          # nom dans la liste des clients SRS (spectateur, radios coupées)
+close_after_ms = 300          # silence qui ferme une transmission
+history = 50                  # transmissions gardées par serveur, pour GET /activity
+subscriber_queue = 50         # paquets en file par abonné (2 s de voix) ; au-delà, les plus vieux partent
 
 [tts]
 voices_dir = "/data/voices"   # fichiers <voix>.onnx et <voix>.onnx.json

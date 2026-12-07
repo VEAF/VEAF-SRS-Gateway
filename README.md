@@ -5,7 +5,8 @@ Passerelle SRS persistante pour les serveurs DCS de la VEAF.
 Elle remplace l'appel à `DCS-SR-ExternalAudio.exe` que font les missions à chaque message : un service tient des connexions permanentes avec chaque serveur SRS et y parle par synthèse vocale (Piper) ou en lisant un fichier MP3/OGG.
 Plus de fenêtre ni de process par message, plus de texte qui passe par le shell.
 
-Statut : étape (a), « parler », implémentée. L'écoute et le client web viendront ensuite.
+Statut : étape (a), « parler », implémentée ; réception en mode Gateway implémentée, sans transcription (brique du client web).
+Le client web (étape c) vient ensuite ; la transcription est reportée.
 L'étude complète est dans [docs/ETUDE.md](docs/ETUDE.md), l'API dans [docs/API.md](docs/API.md).
 
 Licence : GPL-3.0 (voir `LICENSE`).
@@ -25,7 +26,12 @@ Licence : GPL-3.0 (voir `LICENSE`).
 - Synthèse Piper sur un seul thread, cache disque des messages déjà dits (même texte, même voix).
 - Règle « parler radio » pour les voix françaises : sigles dits comme un mot ou épelés selon l'usage, nombres, fréquences et coordonnées dits selon la phraséologie de la DGAC (« unité », « décimale »).
   Détail, sources et réglages (`[speech]`) : [docs/API.md](docs/API.md), « Parler radio ».
-- API HTTP : `POST /say`, `POST /play`, `GET /health`, avec une clé en en-tête `X-API-Key` ; une clé par client (le bot, le site), dont le nom apparaît dans les journaux.
+- Réception : une connexion d'écoute par serveur, marquée `Gateway`, qui reçoit toutes les transmissions.
+  Elle les assemble par émetteur et par fréquence, ignore celles de la passerelle, et ne garde aucun audio : seulement les transmissions en cours et les 50 dernières (métadonnées), en mémoire.
+  Les pilotes la voient comme un spectateur de plus, « VEAF Écoute », dans la liste des clients.
+  Une interface interne d'abonnement par fréquence prépare le client web.
+  Détail : [docs/API.md](docs/API.md), « Ajout du 2026-12-07 (quater) : réception ».
+- API HTTP : `POST /say`, `POST /play`, `GET /health`, `GET /activity`, avec une clé en en-tête `X-API-Key` ; une clé par client (le bot, le site), dont le nom apparaît dans les journaux.
 
 ## Choix techniques
 
@@ -94,6 +100,9 @@ Sans bloc, la passerelle crée `missions` (« VEAF Missions », 3 connexions).
 `config.example.toml` donne en commentaire `atc` (4 connexions) et `web` (2 connexions).
 Chaque connexion est un client SRS de plus sur chaque serveur : 3 connexions et 6 serveurs font 18 clients.
 
+La réception ouvre une connexion d'écoute de plus par serveur, sauf si le bloc `[[servers]]` dit `receive = false`.
+La section `[reception]` règle son nom (`name`, « VEAF Écoute »), le silence qui ferme une transmission (`close_after_ms`, 300), la taille de l'historique (`history`, 50 par serveur) et la file de chaque abonné (`subscriber_queue`, 50 paquets).
+
 Les voix Piper (`<voix>.onnx` et `<voix>.onnx.json`) vont dans `voices_dir`.
 Une voix listée dans `allowed_voices` mais absente du disque est ignorée, avec un avertissement ; la voix par défaut doit être là, sinon le service ne démarre pas.
 
@@ -144,6 +153,7 @@ $env:OPUS_LIBRARY = "<chemin>\opus.dll"; .venv\Scripts\python -m pytest -q
 - Sans `OPUS_LIBRARY`, les tests cherchent la libopus du système (c'est le cas sous Linux et en CI).
 - Les tests de synthèse réelle demandent les voix dans `voices/` (ou `SRS_GATEWAY_VOICES_DIR`) ; sans elles, ils sont sautés.
 - Le test d'intégration lance un vrai serveur SRS 2.4.1.0 sur `127.0.0.1:5998` et vérifie qu'un pilote bleu entend la passerelle, qu'un pilote rouge ne l'entend pas (sécurité par coalition), que deux fréquences parlent en même temps, et que deux canaux sur une même fréquence passent l'un après l'autre.
+  Il vérifie aussi la réception : la connexion d'écoute entend un pilote bleu et un pilote rouge, ignore les messages de la passerelle, et apparaît aux pilotes comme un spectateur.
   Il est sauté sans `SRS_SERVER_EXE` :
 
   ```powershell
