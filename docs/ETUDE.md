@@ -590,7 +590,7 @@ Le contenu décodé est vérifié par la présence des deux tons (filtre de Goer
 | Décodage des trames libopus natif (SILK WB 40 ms) | OK | | | OK | | |
 | Paquets de 40 ms en sortie d'encodeur | OK, SILK WB, un paquet de 40 ms | | | OK, CELT WB, deux trames de 20 ms par paquet | | |
 | Taille des trames | 39 à 151 octets, 96 en moyenne, 19 kbit/s (natif : 112 octets) | | | 304 à 319 octets, 64 kbit/s | | |
-| Débit forcé à 24 kbit/s (`bitrate: 24000`) | OK, 26 kbit/s | | | à mesurer | | |
+| Débit forcé à 24 kbit/s (`bitrate: 24000`) | OK, 26 kbit/s | | | OK, 26 kbit/s, SILK et CELT mêlés | | |
 | Aller-retour encodage puis décodage | OK | | | OK | | |
 | Temps par trame | 0,26 ms à l'encodage, 0,07 ms au décodage | | | 0,16 ms et 0,20 ms | | |
 | Voix réelle | OK par fichier, 17 kbit/s | | | OK par le micro, `AudioContext` à 16 kHz direct, 58 kbit/s, écoute bonne | | |
@@ -607,10 +607,10 @@ Constats utiles pour l'étape (c) :
    La page prend donc aussi un fichier audio, pour tester la chaîne complète sur une vraie voix.
 5. Firefox ignore `application: 'voip'` : il encode en CELT, deux trames de 20 ms par paquet de 40 ms, à 64 kbit/s par défaut.
    Un client SRS décode ce paquet sans difficulté (un décodeur Opus lit tous les modes), mais le débit triple, et le serveur SRS le relaie à chaque client à l'écoute.
-   Le client web doit donc fixer `bitrate` (24 kbit/s proposé) ; la page le teste depuis le 2026-12-07, la mesure Firefox reste à faire.
+   Le client web doit donc fixer `bitrate: 24000` : Firefox le respecte (26 kbit/s mesurés) et repasse alors en partie en SILK, comme Chromium.
 6. Dans Firefox, un `AudioContext` à 16 kHz accepte directement la source micro : pas de rééchantillonnage à écrire.
 
-Verdicts de Chrome, Edge, Safari macOS et Safari iPhone, et débit forcé dans Firefox : à venir, recopiés par David depuis le bloc « à copier » de la page.
+Verdicts de Chrome, Edge, Safari macOS et Safari iPhone, : à venir, recopiés par David depuis le bloc « à copier » de la page.
 
 #### Repli si Opus manque dans un navigateur
 
