@@ -361,6 +361,14 @@ def test_nato_alphabet_covers_the_alphabet():
     assert len(radio_speech.NATO) == 26 and radio_speech.NATO["X"] == "X-ray"
 
 
+@pytest.mark.parametrize(
+    "text", ["ça va les p'tits clous ?", "ça va les pt'its clous ?", "ça va les p’tits clous ?"]
+)
+def test_familiar_elision_of_petit(text):
+    assert say(text) == "ça va les ptits clous ?"
+    assert say(text.replace("its ", "it ")) == "ça va les ptit clous ?"
+
+
 def test_letter_names_cover_the_alphabet():
     assert len(radio_speech.LETTER_NAMES) == 26 and radio_speech.LETTER_NAMES["A"] == "ah"
 

@@ -102,3 +102,11 @@ pause_lat_lon = 0.75    # entre la latitude et la longitude
 # Une section ici remplace le lexique par défaut en entier.
 [speech.lexicon]
 JTAC = "jitac"
+"p'tit" = "ptit"        # sinon Piper dit « pitit », et épelle « pt'it » (« pé té i »)
+"p'tits" = "ptits"
+"pt'it" = "ptit"
+"pt'its" = "ptits"
+"p’tit" = "ptit"        # apostrophe typographique
+"p’tits" = "ptits"
+"pt’it" = "ptit"
+"pt’its" = "ptits"

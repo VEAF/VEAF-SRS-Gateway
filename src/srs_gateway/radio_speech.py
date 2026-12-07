@@ -84,7 +84,14 @@ DEFAULT_WORDS = (
 )
 
 # Remplacements par défaut, choisis à l'oreille par David (2026-12-07) : Piper dit « jeutac » sinon.
-DEFAULT_LEXICON = {"JTAC": "jitac"}
+# « p'tits » : Piper épelle « pt'its » (« pé té i ») et lit « p'tits » à l'anglaise (« pitits ») ;
+# « ptits » sort « pti » (phonèmes vérifiés le 2026-12-07). Apostrophe droite et typographique.
+_ELISIONS = {
+    f"{form.replace('_', apostrophe)}": form.replace("_", "")
+    for apostrophe in ("'", "’")
+    for form in ("p_tit", "p_tits", "pt_it", "pt_its")
+}
+DEFAULT_LEXICON = {"JTAC": "jitac", **_ELISIONS}
 
 # Mot avant le nombre qui en fait un numéro (décision de David ; manuel §1-E pour piste et radiale).
 _NUMBER_BEFORE = {

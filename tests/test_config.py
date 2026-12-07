@@ -1,7 +1,7 @@
 import pytest
 
 from srs_gateway.config import ENV_API_KEY, LEGACY_CLIENT, MIN_KEY_LENGTH, ConfigError, load_settings
-from srs_gateway.radio_speech import DEFAULT_WORDS, Pause
+from srs_gateway.radio_speech import DEFAULT_LEXICON, DEFAULT_WORDS, Pause
 
 BASE = """
 [[servers]]
@@ -36,7 +36,8 @@ def test_speech_defaults_and_overrides(tmp_path, monkeypatch):
     monkeypatch.setenv(ENV_API_KEY, KEY)
     s = load_settings(write(tmp_path, BASE))
     assert "SEAD" in s.speech.words and "JTAC" in s.speech.words
-    assert s.speech.lexicon == {"JTAC": "jitac"}  # choisi à l'oreille par David
+    assert s.speech.lexicon["JTAC"] == "jitac"  # choisi à l'oreille par David
+    assert s.speech.lexicon["p'tits"] == "ptits"
     text = '[speech]\nwords = ["SAM"]\n[speech.lexicon]\nJTAC = "djé-tac"\n' + BASE
     s = load_settings(write(tmp_path, text))
     assert s.speech.words == frozenset({"SAM"})  # la liste du fichier remplace celle par défaut
@@ -177,6 +178,7 @@ def test_example_config_is_valid(monkeypatch):
     monkeypatch.setenv(ENV_API_KEY, KEY)
     example = Path(__file__).parent.parent / "config.example.toml"
     s = load_settings(example)
+    assert s.speech.lexicon == DEFAULT_LEXICON  # l'exemple reprend le lexique par défaut en entier
     assert [x.srs_port for x in s.servers] == [5002, 5102, 5202, 5302, 5402, 5502]
     assert [(c.id, c.name, c.connections) for c in s.channels] == [("missions", "VEAF Missions", 3)]
     assert s.limits.max_queue == 20
