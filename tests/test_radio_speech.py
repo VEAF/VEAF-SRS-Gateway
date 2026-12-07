@@ -190,7 +190,7 @@ def test_spell_graphie():
     assert spell("ILS") == "I.L.S"
 
 
-@pytest.mark.parametrize("word", ["SEAD", "JTAC", "NOTAM", "OK", "AWACS"])
+@pytest.mark.parametrize("word", ["SEAD", "NOTAM", "OK", "AWACS"])
 def test_default_words_are_said_as_words(word):
     assert say(f"Le {word} arrive") == f"Le {word} arrive"
 
@@ -235,7 +235,7 @@ def test_english_voice_is_untouched():
 
 def test_full_message():
     assert say("Ici VEAF Missions, contactez le JTAC en VHF sur 133.375, cible N30°33.345 E032°45.444.") == (
-        "Ici V.E.A.F Missions, contactez le JTAC en V.H.F sur unité trois trois décimale trois sept cinq, "
+        "Ici V.E.A.F Missions, contactez le jitac en V.H.F sur unité trois trois décimale trois sept cinq, "
         "cible Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, "
         "Èst zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre."
     )
@@ -313,3 +313,51 @@ def test_zero_symbol_pause_keeps_groups_apart():
 
 def test_control_characters_from_input_are_not_pauses():
     assert rule.segments("a\x01b\x02c\x03d", FR) == ["a b c d"]
+
+
+def test_jtac_is_said_jitac_by_default():
+    assert say("Le JTAC arrive") == "Le jitac arrive"
+
+
+def test_empty_lexicon_keeps_jtac_as_a_word():
+    assert RadioSpeech.create(lexicon={}).apply("Le JTAC arrive", FR) == "Le JTAC arrive"
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # format DCS sans signe degré : DDMM.mmm et DDDMM.mmm
+        (
+            "N3645.252 E02536.525",
+            "Nord trois six degrés quatre cinq minutes décimale deux cinq deux, "
+            "Èst zéro deux cinq degrés trois six minutes décimale cinq deux cinq",
+        ),
+        ("S3645.2", "Sud trois six degrés quatre cinq minutes décimale deux"),
+        ("W12345.6", "Ouest unité deux trois degrés quatre cinq minutes décimale six"),
+        ("N 3645.252", "Nord trois six degrés quatre cinq minutes décimale deux cinq deux"),
+    ],
+)
+def test_dcs_coordinates(text, said):
+    assert say(text) == said
+
+
+def test_dcs_coordinates_same_pauses_as_degree_form():
+    assert rule.segments("N3645.252 E02536.525", FR) == rule.segments("N36°45.252 E025°36.525", FR)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "N3645 E02536",  # sans décimales : pas assez sûr pour une coordonnée
+        "E3645.2",  # longitude à deux chiffres de degrés : pas le format DCS
+        "N36451.2",  # latitude à trois chiffres de degrés
+        "AN3645.252",  # collé à une lettre
+    ],
+)
+def test_not_dcs_coordinates(text):
+    assert "degrés" not in say(text)
+
+
+def test_frequency_has_no_pause():
+    assert rule.segments("Contactez la tour sur 251.45 maintenant", FR) == [
+        "Contactez la tour sur deux cinq unité décimale quatre cinq maintenant"
+    ]

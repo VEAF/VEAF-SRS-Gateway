@@ -53,6 +53,9 @@ DIGITS = ("zéro", "unité", "deux", "trois", "quatre", "cinq", "six", "sept", "
 # Sigles dits comme un mot : SEAD et JTAC (décision de David), NOTAM (manuel §1-D), OK et AWACS (usage).
 DEFAULT_WORDS = ("SEAD", "JTAC", "NOTAM", "OK", "AWACS")
 
+# Remplacements par défaut, choisis à l'oreille par David (2026-12-07) : Piper dit « jeutac » sinon.
+DEFAULT_LEXICON = {"JTAC": "jitac"}
+
 # Mots après lesquels un nombre se dit toujours chiffre par chiffre (manuel §1-E).
 _DIGIT_KEYWORDS = {
     "cap",
@@ -76,8 +79,13 @@ _COORD = (
     r"(?<![\w])([NSEWO])\s?(\d{1,3})\s?°\s?(\d{1,2})(?:[.,](\d+))?\s?['′]?"
     r"""(?:\s?(\d{1,2})(?:[.,](\d+))?\s?(?:"|″|''))?"""
 )
-_COORD_PAIR_RE = re.compile(_COORD + r"[\s,;/]+" + _COORD)
-_COORD_RE = re.compile(_COORD)
+# Format DCS, sans signe degré : N3645.252 (DDMM.mmm) · E02536.525 (DDDMM.mmm). Les décimales sont
+# exigées : sans elles, « N3645 » pourrait être autre chose. Deux groupes vides gardent la forme de _COORD.
+_DCS_LAT = r"(?<![\w])([NS])\s?(\d{2})(\d{2})[.,](\d+)()()(?!\d)"
+_DCS_LON = r"(?<![\w])([EWO])\s?(\d{3})(\d{2})[.,](\d+)()()(?!\d)"
+_SEP = r"[\s,;/]+"
+_COORD_PAIR_RES = [re.compile(_COORD + _SEP + _COORD), re.compile(_DCS_LAT + _SEP + _DCS_LON)]
+_COORD_RES = [re.compile(_COORD), re.compile(_DCS_LAT), re.compile(_DCS_LON)]
 _DEGREES_RE = re.compile(r"(\d)\s?°(?:\s?C\b)?")
 _MINUS_RE = re.compile(r"(?<![\w-])-(?=\d)")
 _HYPHEN_RE = re.compile(r"(?<=\w)-(?=\d)|(?<=\d)-(?=\w)")  # F-16, SA-6, Enfield 1-1
@@ -159,7 +167,7 @@ class RadioSpeech:
     """Règle « parler radio ». `words` : sigles dits comme un mot ; `lexicon` : mot → texte dit."""
 
     words: frozenset[str] = field(default_factory=lambda: frozenset(DEFAULT_WORDS))
-    lexicon: Mapping[str, str] = field(default_factory=dict)
+    lexicon: Mapping[str, str] = field(default_factory=lambda: dict(DEFAULT_LEXICON))
     pauses: Mapping[Pause, float] = field(default_factory=lambda: dict(DEFAULT_PAUSES))
 
     @classmethod
@@ -169,7 +177,8 @@ class RadioSpeech:
         lexicon: Mapping[str, str] | None = None,
         pauses: Mapping[Pause, float] | None = None,
     ):
-        return cls(frozenset(words), dict(lexicon or {}), {**DEFAULT_PAUSES, **(pauses or {})})
+        lexicon = DEFAULT_LEXICON if lexicon is None else lexicon
+        return cls(frozenset(words), dict(lexicon), {**DEFAULT_PAUSES, **(pauses or {})})
 
     @staticmethod
     def applies_to(voice: str) -> bool:
@@ -226,10 +235,12 @@ class RadioSpeech:
         if self.lexicon:
             text = self._lexicon_re().sub(lambda m: self.lexicon[m.group(0)], text)
         group = Pause.GROUP
-        text = _COORD_PAIR_RE.sub(
-            lambda m: f"{group}{_coordinate(m)}{Pause.LAT_LON}{_coordinate(m, 6)}{group}", text
-        )
-        text = _COORD_RE.sub(lambda m: f"{group}{_coordinate(m)}{group}", text)
+        for pair_re in _COORD_PAIR_RES:
+            text = pair_re.sub(
+                lambda m: f"{group}{_coordinate(m)}{Pause.LAT_LON}{_coordinate(m, 6)}{group}", text
+            )
+        for coord_re in _COORD_RES:
+            text = coord_re.sub(lambda m: f"{group}{_coordinate(m)}{group}", text)
         text = _DEGREES_RE.sub(lambda m: f"{m.group(1)} degrés", text)
         text = _MINUS_RE.sub("moins ", text)
         text = _HYPHEN_RE.sub(" ", text)

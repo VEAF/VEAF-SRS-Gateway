@@ -8,7 +8,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .radio_speech import DEFAULT_PAUSES, DEFAULT_WORDS, Pause, RadioSpeech
+from .radio_speech import DEFAULT_LEXICON, DEFAULT_PAUSES, DEFAULT_WORDS, Pause, RadioSpeech
 
 ENV_CONFIG = "SRS_GATEWAY_CONFIG"
 ENV_API_KEY = "SRS_GATEWAY_API_KEY"
@@ -123,7 +123,7 @@ def _speech(raw: dict) -> RadioSpeech:
     words = raw.get("words", list(DEFAULT_WORDS))
     if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() for w in words):
         raise ConfigError("speech.words doit être une liste de mots")
-    lexicon = raw.get("lexicon", {})
+    lexicon = raw.get("lexicon", DEFAULT_LEXICON)
     if not isinstance(lexicon, dict) or not all(
         isinstance(k, str) and k.strip() and isinstance(v, str) for k, v in lexicon.items()
     ):

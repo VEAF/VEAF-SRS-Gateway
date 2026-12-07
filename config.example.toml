@@ -80,5 +80,6 @@ pause_group = 0.75      # entre deux groupes (« Nord », « trois zéro degrés
 pause_lat_lon = 1.5     # entre la latitude et la longitude
 
 # Remplacements mot pour mot, appliqués avant la règle : pour imposer une prononciation.
-# [speech.lexicon]
-# JTAC = "djé-tac"
+# Une section ici remplace le lexique par défaut en entier.
+[speech.lexicon]
+JTAC = "jitac"

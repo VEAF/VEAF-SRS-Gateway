@@ -154,11 +154,13 @@ Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), 
 | `118.000`, `118.050`, `118,1` | « unité unité huit décimale zéro », « … décimale zéro cinq », « … décimale unité » : les zéros de fin tombent, une décimale reste | manuel §1-F |
 | `N30°33.345 E032°45.444` | « Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, Est zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre » | décision de David (2026-12-07) ; dite lentement, voir plus bas |
 | `N41°36'12"` | « … trois six minutes unité deux secondes » | même règle |
+| `N3645.252 E02536.525` | format DCS sans signe degré (DDMM.mmm, DDDMM.mmm), dit comme `N36°45.252 E025°36.525` ; les décimales sont exigées | même règle |
 | `trafic 11 heures` | « onze heures » : le code horaire, de 1 à 12, se dit en mots | manuel §1-E |
 | `-15°C`, `180°` | « moins unité cinq degrés », « unité huit zéro degrés » | manuel §1-E |
 | `F-16`, `Enfield 1-1` | « F unité six », « Enfield unité unité » | règle des nombres |
 | `VEAF`, `VHF` | épelés : « V, E, A, F » | manuel §1-C2 et §1-D |
-| `SEAD`, `JTAC`, `NOTAM`, `OK`, `AWACS` | comme un mot | liste `speech.words` |
+| `SEAD`, `NOTAM`, `OK`, `AWACS` | comme un mot | liste `speech.words` |
+| `JTAC` | « jitac » (sinon Piper dit « jeutac ») | lexique par défaut, choisi à l'oreille par David |
 
 Ce que le manuel ne tranche pas, décidé ici :
 
@@ -194,7 +196,7 @@ Les fréquences et les autres nombres n'ont pas de silence.
 
 - `words` : sigles dits comme un mot. La liste du fichier remplace celle par défaut (`SEAD`, `JTAC`, `NOTAM`, `OK`, `AWACS`).
 - `pause_symbol`, `pause_group`, `pause_lat_lon` : les silences d'une coordonnée, en secondes, de 0 à 10.
-- `[speech.lexicon]` : remplacements mot pour mot, appliqués avant la règle (par exemple `JTAC = "djé-tac"` pour imposer une prononciation). Le texte de remplacement passe ensuite par la règle.
+- `[speech.lexicon]` : remplacements mot pour mot, appliqués avant la règle, pour imposer une prononciation. Par défaut : `JTAC = "jitac"`. Une section dans le fichier remplace ce défaut en entier. Le texte de remplacement passe ensuite par la règle.
 
 ### Canaux et connexions
 

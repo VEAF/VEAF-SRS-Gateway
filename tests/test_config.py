@@ -35,7 +35,7 @@ def test_speech_defaults_and_overrides(tmp_path, monkeypatch):
     monkeypatch.setenv(ENV_API_KEY, KEY)
     s = load_settings(write(tmp_path, BASE))
     assert "SEAD" in s.speech.words and "JTAC" in s.speech.words
-    assert s.speech.lexicon == {}
+    assert s.speech.lexicon == {"JTAC": "jitac"}  # choisi à l'oreille par David
     text = '[speech]\nwords = ["SAM"]\n[speech.lexicon]\nJTAC = "djé-tac"\n' + BASE
     s = load_settings(write(tmp_path, text))
     assert s.speech.words == frozenset({"SAM"})  # la liste du fichier remplace celle par défaut
