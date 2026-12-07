@@ -1,0 +1,72 @@
+# Configuration de la passerelle SRS VEAF. Copier en config.toml (hors git) et adapter.
+# La clé d'API ne va pas ici : variable d'environnement SRS_GATEWAY_API_KEY, ou api_key_file.
+
+[gateway]
+listen_host = "0.0.0.0"
+listen_port = 8080
+# api_key_file = "/run/secrets/srs_gateway_api_key"   # si la clé n'est pas dans l'environnement
+log_level = "INFO"
+# default_channel = "missions"   # canal des requêtes sans champ `channel`
+
+# Canaux : chacun ouvre `connections` connexions SRS sur chaque serveur, sous le nom `name`
+# (numéroté s'il y en a plusieurs : « VEAF Missions 1 », « VEAF Missions 2 »…).
+# Une connexion émet un message à la fois : le nombre de connexions borne le nombre de fréquences
+# qu'un canal peut faire parler en même temps sur un serveur.
+[[channels]]
+id = "missions"
+name = "VEAF Missions"
+connections = 3
+
+# [[channels]]
+# id = "atc"
+# name = "VEAF ATC"
+# connections = 4               # une connexion par base qui parle en même temps
+
+# [[channels]]
+# id = "web"
+# name = "VEAF Web"
+# connections = 2               # messages envoyés par le site lui-même ; chaque utilisateur web aura son propre client virtuel Gateway à l'étape (c)
+
+# Un bloc par serveur SRS. Les requêtes désignent le serveur par srs_port.
+[[servers]]
+srs_port = 5002
+host = "srs.veaf.org"
+
+[[servers]]
+srs_port = 5102
+host = "srs.veaf.org"
+
+[[servers]]
+srs_port = 5202
+host = "srs.veaf.org"
+
+[[servers]]
+srs_port = 5302
+host = "srs.veaf.org"
+
+[[servers]]
+srs_port = 5402
+host = "srs.veaf.org"
+
+[[servers]]
+srs_port = 5502
+host = "srs.veaf.org"
+
+[tts]
+voices_dir = "/data/voices"   # fichiers <voix>.onnx et <voix>.onnx.json
+cache_dir = "/data/cache"     # messages déjà synthétisés
+cache_max_mb = 200
+default_voice = "en_GB-cori-medium"
+allowed_voices = ["en_GB-cori-medium", "fr_FR-siwis-medium"]
+threads = 1                   # CPU kvm64 partagé avec DCS : un seul thread
+
+[limits]
+max_text_chars = 1000
+max_file_bytes = 10485760     # 10 Mo, comme le contrat
+max_frequencies = 10
+max_name_chars = 64
+max_audio_seconds = 180       # un fichier plus long est coupé
+max_queue = 20                # messages en attente ou en cours, par canal et par serveur ; au-delà, 429
+
+[opus]
+# library = "libopus.so.0"    # vide : la bibliothèque du système

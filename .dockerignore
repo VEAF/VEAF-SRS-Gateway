@@ -1,0 +1,15 @@
+.git
+.venv
+.github
+.pytest_cache
+.ruff_cache
+**/__pycache__
+spikes
+tests
+voices
+cache
+config.toml
+*.key
+*.env
+.env
+.claude

@@ -1,7 +1,7 @@
 # Étude — passerelle SRS VEAF
 
 Date : 2026-12-07.
-Statut : étude, rien n'est implémenté.
+Statut : étude. L'étape (a) est implémentée ; ses écarts avec l'étude sont au §11.
 Nom de travail du projet : `VEAF-SRS-Gateway` (voir décision D1).
 
 ## 0. Résumé
@@ -577,6 +577,30 @@ Parades, de la plus efficace à la plus simple :
 ### Spikes restants (non lancés)
 - **S2 — STT.** Télécharger `faster-whisper` et les modèles `small` et `medium` (quelques centaines de Mo) ; mesurer le temps et la qualité sur des transmissions VEAF réelles, sur une machine comparable à celle des serveurs.
 - **S3 — Navigateur.** Page jetable : encoder et décoder de l'Opus 16 kHz en trames de 40 ms avec WebCodecs sur Chrome, Firefox et Safari.
+
+---
+
+## 11. Implémentation de l'étape (a) : ce qui s'écarte de l'étude
+
+Date : 2026-12-07. Code dans `src/srs_gateway/`, API dans `docs/API.md`.
+
+1. **Canaux nommés et une émission par fréquence**, pas un émetteur unique par serveur.
+   Un client SRS qui reçoit a un seul décodeur Opus et un seul tampon de gigue par GUID émetteur (`DCS-SR-Client/Audio/Managers/AudioManager.cs`, `_clientsBufferedAudio[OriginalClientGuid]`), et le tampon range les trames par numéro de paquet (`Common/Audio/Providers/JitterBufferProviderInterface.cs`).
+   Un GUID ne peut donc émettre qu'un message à la fois.
+   La passerelle ouvre des canaux (`[[channels]]`), chacun avec plusieurs connexions SRS par serveur, sous son nom numéroté (« VEAF Missions 1, 2, 3 ») ; la configuration livrée n'a que `missions`, 3 connexions.
+   Sur un serveur, une fréquence ne porte qu'une émission de la passerelle à la fois, tous canaux confondus, dans l'ordre d'arrivée ; des fréquences différentes parlent en même temps, dans la limite des connexions du canal.
+   File bornée par canal et par serveur (20) : au-delà, 429.
+   Détail dans `docs/API.md`, ajouts du 2026-12-07 et « Précisions de l'implémentation ».
+2. **Annonce de l'émetteur** : avant chaque message, la connexion qui émet envoie un `RADIO_UPDATE` avec la coalition, la position et la radio 1 réglée sur la première fréquence, comme l'exe ; elle garde le nom de son canal (`SHOW_TRANSMITTER_NAME` est à `false` chez VEAF, `name` sert aux journaux) et revient ensuite au repos (coalition 0, radios coupées).
+3. **Voix par défaut** : `en_GB-cori-medium` (féminine, britannique, CC BY 4.0), pour rester proche du défaut de l'exe (`en-GB`, féminine).
+4. **Décodage MP3/OGG par `ffmpeg` de Debian**, pas par une bibliothèque Python : le paquet Debian est compilé pour le x86-64 de base, donc sûr sur kvm64.
+5. **Rééchantillonnage** par un filtre polyphase écrit en NumPy, sans SciPy.
+6. **Synthèse du message entier avant émission**, pas phrase par phrase : sur kvm64, Piper produit à peu près une seconde de voix par seconde de CPU (S1 bis) ; émettre pendant la synthèse ferait des trous au milieu des messages. Le message part donc avec un retard de l'ordre de sa durée sur docker2 (estimation, à mesurer), nul quand il est en cache.
+7. **Pas de service Windows** (point 6 de l'étape a au §9) : la passerelle tourne en conteneur sur docker2 (§8).
+
+8. **SYNC renvoyé** : SRS 2.4.1.0 perd parfois sa réponse au `SYNC` quand plusieurs clients se présentent au même instant (`ServerSettingsStore.ToDictionary()` lève « Collection was modified » dans `HandleRadioClientsSync`) ; la passerelle renvoie son `SYNC` après 2 s au lieu d'attendre la fin du délai de connexion.
+
+Résultat du test d'intégration contre un serveur SRS 2.4.1.0 local (sécurité par coalition activée, Piper `en_GB-cori-medium`, canaux `missions` ×3 et `atc` ×1, 4 connexions) : un récepteur bleu entend toutes les trames émises, un rouge aucune, la numérotation est continue, l'annuaire montre « VEAF Missions n » et jamais le `name` du message ; 251.0 et 124.0 parlent en même temps, et un message du canal `atc` sur 251.0 attend la fin de celui de `missions` sans se mêler.
 
 ---
 
