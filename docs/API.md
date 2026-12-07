@@ -350,9 +350,10 @@ Il montre les noms et les coalitions des deux camps à tout client qui a une cl�
 `ServerReceiver` (`src/srs_gateway/receiver.py`), un par serveur, dans `gateway.links[srs_port].receiver` :
 
 - `subscribe(frequencies_hz, maxsize=None, include_own=False)` rend un abonnement.
-  On le lit par `async for heard in sub` ou `await sub.get()`.
+  On l'ouvre par `async with` (il se ferme alors même si le consommateur est annulé), et on le lit par `async for heard in sub` ou `await sub.get()` (`SubscriptionClosed` une fois fermé).
   Chaque `Heard` porte l'Opus brut du paquet, les fréquences de l'abonnement qu'il touche, leurs modulations et chiffrements, le GUID d'origine, le nom et la coalition de l'émetteur, le numéro de paquet.
 - La file d'un abonné est bornée (`subscriber_queue`, 50 paquets, 2 s de voix) : si l'abonné traîne, les plus vieux paquets partent (`sub.dropped` les compte).
+- Deux relais qui retransmettent le même émetteur sur la même fréquence livrent deux fois le même paquet : un consommateur qui joue le son dédoublonne sur (GUID d'origine, numéro de paquet).
 - `sub.set_frequencies(...)` change les fréquences écoutées ; `sub.close()` termine l'abonnement.
 - `include_own=True` : l'abonné reçoit aussi les paquets de la passerelle (un utilisateur web entendrait ainsi les messages TTS sur sa fréquence).
   `own_guids` est un ensemble modifiable : l'étape (c) y ajoutera les GUID de ses clients virtuels.

@@ -93,17 +93,23 @@ class Transmission:
         }
 
 
+class SubscriptionClosed(Exception):
+    """L'abonnement est fermé : plus rien à lire."""
+
+
 class Subscription:
     """Abonnement d'un consommateur (le client web de l'étape c) aux paquets de quelques fréquences.
 
     File bornée : si l'abonné traîne, les paquets les plus vieux sont jetés (`dropped` les compte). Pour de
     la voix en direct, un paquet en retard ne sert plus à rien.
 
-    Usage :
-        sub = receiver.subscribe([251e6, 124e6])
-        async for heard in sub:
-            ...
-        sub.close()
+    Usage (le `async with` ferme l'abonnement, même si le consommateur est annulé) :
+        async with receiver.subscribe([251e6, 124e6]) as sub:
+            async for heard in sub:
+                ...
+
+    Deux relais qui retransmettent le même émetteur sur la même fréquence donnent deux fois le même
+    paquet : un consommateur qui joue le son dédoublonne sur (`origin_guid`, `packet_number`).
     """
 
     def __init__(
@@ -150,20 +156,29 @@ class Subscription:
         return heard
 
     async def get(self) -> Heard:
-        """Le plus vieux paquet en file ; attend s'il n'y en a pas. Une fois fermé : `StopAsyncIteration`."""
+        """Le plus vieux paquet en file ; attend s'il n'y en a pas. Une fois fermé : `SubscriptionClosed`."""
         while True:
             heard = self.get_nowait()
             if heard is not None:
                 return heard
             if self._closed:
-                raise StopAsyncIteration
+                raise SubscriptionClosed
             await self._ready.wait()
 
     def __aiter__(self):
         return self
 
     async def __anext__(self) -> Heard:
-        return await self.get()
+        try:
+            return await self.get()
+        except SubscriptionClosed:
+            raise StopAsyncIteration from None
+
+    async def __aenter__(self) -> Subscription:
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        self.close()
 
     def close(self) -> None:
         if not self._closed:

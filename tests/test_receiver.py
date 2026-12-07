@@ -7,7 +7,7 @@ import pytest
 from conftest import FAST
 
 from srs_gateway.protocol import UNIT_ID, Modulation, MsgType, VoicePacket, short_guid
-from srs_gateway.receiver import ServerReceiver
+from srs_gateway.receiver import ServerReceiver, SubscriptionClosed
 
 PILOT = short_guid()
 WINGMAN = short_guid()
@@ -214,7 +214,7 @@ async def test_close_and_retune(rx):
     waiter = asyncio.create_task(sub.get())
     await asyncio.sleep(0)
     sub.close()
-    with pytest.raises(StopAsyncIteration):
+    with pytest.raises(SubscriptionClosed):
         await asyncio.wait_for(waiter, 1)
     assert rx.subscriptions == 0
     feed(rx, packet(number=3), 0.08)
@@ -250,3 +250,35 @@ async def test_gateway_connection_against_fake_server(fake_srs):
     finally:
         await r.close()
     assert sub.closed
+
+
+async def test_async_with_closes_even_when_cancelled(rx):
+    got = []
+
+    async def consumer():
+        async with rx.subscribe([F251]) as sub:
+            async for heard in sub:
+                got.append(heard.packet_number)
+
+    task = asyncio.create_task(consumer())
+    await asyncio.sleep(0)
+    feed(rx, packet(number=4), 0.0)
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert got == [4] and rx.subscriptions == 0
+
+
+async def test_async_for_ends_when_closed(rx):
+    sub = rx.subscribe([F251])
+    feed(rx, packet(number=1), 0.0)
+    seen = []
+
+    async def consume():
+        async for heard in sub:
+            seen.append(heard.packet_number)
+            sub.close()
+
+    await asyncio.wait_for(consume(), 1)
+    assert seen == [1]
