@@ -1,0 +1,410 @@
+"""Réception : une connexion SRS en mode Gateway par serveur, assemblage des transmissions, abonnements.
+
+Le serveur SRS envoie à un client marqué `Gateway` toutes les transmissions, toutes fréquences et coalitions
+(`Common/Network/Server/UDPVoiceRouter.cs`, `GenerateOutgoingPacket` : `if (global || client.Value.Gateway)`).
+Les paquets arrivent tels que l'émetteur les a envoyés : la passerelle trie elle-même.
+
+Ce module ne garde aucun audio : seulement les transmissions en cours et un court historique de leurs
+métadonnées (`docs/ETUDE.md`, §8.3). Les paquets Opus ne font que passer, vers les abonnés.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import itertools
+import logging
+import time
+from collections import deque
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from .protocol import FRAME_MS, Modulation, MsgType, ProtocolError, VoicePacket, freq_close_enough
+from .srs_client import SrsConnection, Timing
+
+log = logging.getLogger(__name__)
+
+# Modulations jamais assemblées ni transmises aux abonnés. INTERCOM : la conversation interne d'un
+# équipage (fréquence propre à l'unité), sans intérêt pour la passerelle. DISABLED : radio coupée.
+_SKIPPED_MODULATIONS = frozenset({int(Modulation.INTERCOM), int(Modulation.DISABLED)})
+
+
+def _iso(wall: float) -> str:
+    return datetime.fromtimestamp(wall, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _modulation_name(m: int) -> str:
+    try:
+        return Modulation(m).name
+    except ValueError:
+        return str(m)
+
+
+@dataclass(frozen=True)
+class Heard:
+    """Un paquet voix reçu, tel qu'un abonné le voit : l'Opus brut et ce qu'il faut pour le jouer."""
+
+    srs_port: int
+    received_at: float  # horloge murale (time.time)
+    frequencies_hz: tuple[float, ...]  # fréquences du paquet qui touchent l'abonnement
+    modulations: tuple[int, ...]
+    encryptions: tuple[int, ...]  # 0 : en clair ; sinon la clé de chiffrement SRS
+    origin_guid: str  # celui qui parle (une retransmission garde l'émetteur d'origine)
+    sender_guid: str  # celui qui a envoyé ce paquet (le relais, pour une retransmission)
+    sender_name: str | None  # nom dans l'annuaire du serveur ; None s'il n'y est pas (encore)
+    coalition: int | None
+    packet_number: int
+    retransmit: int
+    own: bool  # émis par la passerelle elle-même
+    opus: bytes
+
+
+@dataclass
+class Transmission:
+    """Une suite de paquets du même émetteur sur la même fréquence, sans silence plus long que le délai."""
+
+    id: int
+    origin_guid: str
+    frequency_hz: float
+    modulation: int
+    encryption: int
+    sender_name: str | None
+    coalition: int | None
+    started_at: float  # horloge murale
+    last_at: float  # horloge murale du dernier paquet
+    last_seen: float  # horloge monotone du dernier paquet
+    packets: int = 1
+    ended_at: float | None = None  # fin du dernier paquet (horloge murale), une fois la transmission fermée
+
+    def as_dict(self) -> dict:
+        end = self.ended_at if self.ended_at is not None else self.last_at
+        return {
+            "id": self.id,
+            "frequency_mhz": round(self.frequency_hz / 1e6, 6),
+            "modulation": _modulation_name(self.modulation),
+            "encrypted": self.encryption != 0,
+            "sender": self.sender_name,
+            "coalition": self.coalition,
+            "started_at": _iso(self.started_at),
+            "ended_at": _iso(self.ended_at) if self.ended_at is not None else None,
+            "duration_s": round(end - self.started_at, 2),
+            "packets": self.packets,
+        }
+
+
+class Subscription:
+    """Abonnement d'un consommateur (le client web de l'étape c) aux paquets de quelques fréquences.
+
+    File bornée : si l'abonné traîne, les paquets les plus vieux sont jetés (`dropped` les compte). Pour de
+    la voix en direct, un paquet en retard ne sert plus à rien.
+
+    Usage :
+        sub = receiver.subscribe([251e6, 124e6])
+        async for heard in sub:
+            ...
+        sub.close()
+    """
+
+    def __init__(
+        self, receiver: ServerReceiver, frequencies_hz: Iterable[float], maxsize: int, include_own: bool
+    ):
+        if maxsize <= 0:
+            raise ValueError("maxsize doit être positif")
+        self._receiver = receiver
+        self.frequencies_hz: tuple[float, ...] = tuple(frequencies_hz)
+        self.include_own = include_own
+        self.dropped = 0
+        self._queue: deque[Heard] = deque(maxlen=maxsize)
+        self._ready = asyncio.Event()
+        self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def __len__(self) -> int:
+        return len(self._queue)
+
+    def set_frequencies(self, frequencies_hz: Iterable[float]) -> None:
+        """Change les fréquences écoutées (l'utilisateur tourne un bouton) ; la file garde ce qu'elle a."""
+        self.frequencies_hz = tuple(frequencies_hz)
+
+    def matches(self, freq_hz: float) -> bool:
+        return any(freq_close_enough(freq_hz, f) for f in self.frequencies_hz)
+
+    def push(self, heard: Heard) -> None:
+        if self._closed:
+            return
+        if len(self._queue) == self._queue.maxlen:
+            self.dropped += 1  # deque(maxlen) jette le plus vieux
+        self._queue.append(heard)
+        self._ready.set()
+
+    def get_nowait(self) -> Heard | None:
+        if not self._queue:
+            return None
+        heard = self._queue.popleft()
+        if not self._queue:
+            self._ready.clear()
+        return heard
+
+    async def get(self) -> Heard:
+        """Le plus vieux paquet en file ; attend s'il n'y en a pas. Une fois fermé : `StopAsyncIteration`."""
+        while True:
+            heard = self.get_nowait()
+            if heard is not None:
+                return heard
+            if self._closed:
+                raise StopAsyncIteration
+            await self._ready.wait()
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self) -> Heard:
+        return await self.get()
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._queue.clear()
+            self._ready.set()  # réveille un `get` en attente
+            self._receiver._unsubscribe(self)
+
+
+@dataclass
+class ReceptionStats:
+    packets: int = 0  # paquets voix reçus
+    own: int = 0  # dont émis par la passerelle
+    invalid: int = 0  # illisibles
+    skipped: int = 0  # intercom, radio coupée, fréquence nulle, audio vide
+    transmissions: int = 0  # transmissions ouvertes depuis le démarrage
+
+
+@dataclass
+class _Peer:
+    name: str
+    coalition: int
+
+
+class ServerReceiver:
+    """Réception d'un serveur SRS : annuaire des clients, transmissions en cours, historique, abonnés."""
+
+    def __init__(
+        self,
+        srs_port: int,
+        host: str,
+        name: str,
+        own_guids: Iterable[str] = (),
+        close_after_s: float = 0.3,
+        history_size: int = 50,
+        queue_size: int = 50,
+        timing: Timing | None = None,
+    ):
+        self.srs_port = srs_port
+        self.close_after_s = close_after_s
+        self.queue_size = queue_size
+        self.conn = SrsConnection(
+            host, srs_port, name, timing, gateway=True, on_voice=self._on_voice, on_message=self._on_message
+        )
+        self.label = self.conn.label
+        # GUID des connexions de la passerelle : leurs paquets ne sont ni assemblés ni comptés. Ensemble
+        # modifiable : l'étape (c) y ajoutera les clients virtuels.
+        self.own_guids: set[str] = {*own_guids, self.conn.guid}
+        self.directory: dict[str, _Peer] = {}
+        self.history: deque[Transmission] = deque(maxlen=history_size)
+        self.stats = ReceptionStats()
+        self._active: dict[tuple[str, int], Transmission] = {}  # (GUID d'origine, fréquence en Hz)
+        self._subs: list[Subscription] = []
+        self._ids = itertools.count(1)
+        self._sweeper: asyncio.Task | None = None
+
+    # ------------------------------------------------------------------ cycle de vie
+
+    @property
+    def connected(self) -> bool:
+        return self.conn.connected
+
+    def start(self) -> None:
+        self.conn.start()
+        if self._sweeper is None:
+            self._sweeper = asyncio.create_task(self._sweep_loop(), name=f"rx-sweep-{self.label}")
+
+    async def close(self) -> None:
+        if self._sweeper is not None:
+            self._sweeper.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._sweeper
+            self._sweeper = None
+        await self.conn.close()
+        for sub in list(self._subs):
+            sub.close()
+
+    async def _sweep_loop(self) -> None:
+        period = max(0.02, min(0.1, self.close_after_s / 3))
+        while True:
+            await asyncio.sleep(period)
+            self.sweep()
+
+    # ------------------------------------------------------------------ état public
+
+    def active(self) -> list[Transmission]:
+        return sorted(self._active.values(), key=lambda t: t.started_at)
+
+    def busy(self, freq_hz: float) -> bool:
+        """Quelqu'un d'autre que la passerelle parle sur cette fréquence (à 500 Hz près, comme SRS)."""
+        return any(freq_close_enough(t.frequency_hz, freq_hz) for t in self._active.values())
+
+    def busy_frequencies(self) -> list[float]:
+        return sorted({t.frequency_hz for t in self._active.values()})
+
+    def subscribe(
+        self, frequencies_hz: Iterable[float], maxsize: int | None = None, include_own: bool = False
+    ) -> Subscription:
+        """Abonne aux paquets de ces fréquences (Hz). `include_own` : recevoir aussi ceux de la passerelle."""
+        sub = Subscription(self, frequencies_hz, maxsize or self.queue_size, include_own)
+        self._subs.append(sub)
+        return sub
+
+    def _unsubscribe(self, sub: Subscription) -> None:
+        with contextlib.suppress(ValueError):
+            self._subs.remove(sub)
+
+    @property
+    def subscriptions(self) -> int:
+        return len(self._subs)
+
+    # ------------------------------------------------------------------ annuaire (TCP)
+
+    def _on_message(self, msg: dict) -> None:
+        t = msg["MsgType"]
+        if t == MsgType.SYNC:
+            clients = msg.get("Clients")
+            if isinstance(clients, list):
+                self.directory.clear()
+                for c in clients:
+                    self._upsert(c)
+        elif t in (MsgType.UPDATE, MsgType.RADIO_UPDATE):
+            self._upsert(msg.get("Client"))
+        elif t == MsgType.CLIENT_DISCONNECT:
+            c = msg.get("Client")
+            if isinstance(c, dict):
+                self.directory.pop(c.get("ClientGuid"), None)
+
+    def _upsert(self, c) -> None:
+        if not isinstance(c, dict) or not isinstance(guid := c.get("ClientGuid"), str):
+            return
+        name = c.get("Name")
+        coalition = c.get("Coalition")
+        self.directory[guid] = _Peer(
+            name if isinstance(name, str) else "", coalition if isinstance(coalition, int) else 0
+        )
+
+    # ------------------------------------------------------------------ voix (UDP)
+
+    def _on_voice(self, raw: bytes) -> None:
+        self.ingest(raw, time.monotonic(), time.time())
+
+    def ingest(self, raw: bytes, now: float, wall: float) -> None:
+        """Traite un paquet voix reçu. `now` : horloge monotone ; `wall` : horloge murale."""
+        self.stats.packets += 1
+        try:
+            pkt = VoicePacket.decode(raw)
+        except ProtocolError as e:
+            self.stats.invalid += 1
+            log.debug("[%s] paquet voix illisible : %s", self.label, e)
+            return
+        own = pkt.origin_guid in self.own_guids or pkt.sender_guid in self.own_guids
+        if own:
+            self.stats.own += 1
+        idx = [
+            i
+            for i, (f, m) in enumerate(zip(pkt.frequencies, pkt.modulations, strict=True))
+            if f > 0 and m not in _SKIPPED_MODULATIONS
+        ]
+        if not idx or not pkt.audio:
+            self.stats.skipped += 1
+            return
+        peer = self.directory.get(pkt.origin_guid)
+        name, coalition = (peer.name or None, peer.coalition) if peer else (None, None)
+        if not own:
+            for i in idx:
+                self._track(pkt, i, name, coalition, now, wall)
+        if self._subs:
+            self._fan_out(pkt, idx, name, coalition, own, wall)
+
+    def _track(self, pkt: VoicePacket, i: int, name: str | None, coalition: int | None, now, wall) -> None:
+        freq = pkt.frequencies[i]
+        key = (pkt.origin_guid, round(freq))
+        tx = self._active.get(key)
+        if tx is not None and now - tx.last_seen > self.close_after_s:
+            self._close(key, tx)  # le balayage n'est pas encore passé : le silence a déjà fini la précédente
+            tx = None
+        if tx is None:
+            tx = Transmission(
+                id=next(self._ids),
+                origin_guid=pkt.origin_guid,
+                frequency_hz=freq,
+                modulation=pkt.modulations[i],
+                encryption=pkt.encryptions[i],
+                sender_name=name,
+                coalition=coalition,
+                started_at=wall,
+                last_at=wall,
+                last_seen=now,
+            )
+            self._active[key] = tx
+            self.stats.transmissions += 1
+            log.debug(
+                "[%s] début de transmission %d : %s sur %.3f %s",
+                self.label, tx.id, name or pkt.origin_guid, freq / 1e6, _modulation_name(tx.modulation),
+            )  # fmt: skip
+        else:
+            tx.packets += 1
+            tx.last_at = wall
+            tx.last_seen = now
+            if tx.sender_name is None and name is not None:  # l'annuaire est arrivé après le premier paquet
+                tx.sender_name, tx.coalition = name, coalition
+
+    def _fan_out(self, pkt: VoicePacket, idx: list[int], name, coalition, own: bool, wall: float) -> None:
+        for sub in self._subs:
+            if own and not sub.include_own:
+                continue
+            hit = [i for i in idx if sub.matches(pkt.frequencies[i])]
+            if hit:
+                sub.push(
+                    Heard(
+                        srs_port=self.srs_port,
+                        received_at=wall,
+                        frequencies_hz=tuple(pkt.frequencies[i] for i in hit),
+                        modulations=tuple(pkt.modulations[i] for i in hit),
+                        encryptions=tuple(pkt.encryptions[i] for i in hit),
+                        origin_guid=pkt.origin_guid,
+                        sender_guid=pkt.sender_guid,
+                        sender_name=name,
+                        coalition=coalition,
+                        packet_number=pkt.packet_number,
+                        retransmit=pkt.retransmit,
+                        own=own,
+                        opus=pkt.audio,
+                    )
+                )
+
+    # ------------------------------------------------------------------ fermeture sur silence
+
+    def sweep(self, now: float | None = None) -> None:
+        """Ferme les transmissions sans paquet depuis `close_after_s`."""
+        now = time.monotonic() if now is None else now
+        for key, tx in list(self._active.items()):
+            if now - tx.last_seen > self.close_after_s:
+                self._close(key, tx)
+
+    def _close(self, key, tx: Transmission) -> None:
+        del self._active[key]
+        tx.ended_at = tx.last_at + FRAME_MS / 1000  # le dernier paquet porte encore 40 ms de voix
+        self.history.append(tx)
+        log.debug(
+            "[%s] fin de transmission %d : %d paquets, %.1f s",
+            self.label, tx.id, tx.packets, tx.ended_at - tx.started_at,
+        )  # fmt: skip

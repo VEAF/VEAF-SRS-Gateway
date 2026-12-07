@@ -31,6 +31,17 @@ class ConfigError(ValueError):
 class ServerConfig:
     srs_port: int
     host: str
+    receive: bool = True  # connexion de réception (mode Gateway) sur ce serveur
+
+
+@dataclass(frozen=True)
+class ReceptionConfig:
+    """Section [reception] : la connexion Gateway qui écoute chaque serveur (`receiver.py`)."""
+
+    name: str = "VEAF Écoute"  # nom de la connexion dans la liste des clients SRS
+    close_after_s: float = 0.3  # silence qui ferme une transmission
+    history: int = 50  # transmissions gardées par serveur (métadonnées seulement, jamais l'audio)
+    subscriber_queue: int = 50  # paquets en file par abonné (2 s de voix) ; au-delà, les plus vieux partent
 
 
 @dataclass(frozen=True)
@@ -79,6 +90,7 @@ class Settings:
     tts_threads: int = 1
     opus_library: str | None = None
     limits: Limits = field(default_factory=Limits)
+    reception: ReceptionConfig = field(default_factory=ReceptionConfig)
     speech: RadioSpeech = field(default_factory=RadioSpeech.create)
     log_level: str = "INFO"
     warnings: tuple[str, ...] = ()  # à journaliser au démarrage, une fois la journalisation en place
@@ -197,6 +209,33 @@ def _speech(raw: dict) -> RadioSpeech:
     )
 
 
+MAX_CLOSE_AFTER_MS = 5000
+
+
+def _reception(raw) -> ReceptionConfig:
+    if not isinstance(raw, dict):
+        raise ConfigError("[reception] doit être une section")
+    d = ReceptionConfig()
+    name = raw.get("name", d.name)
+    if not isinstance(name, str) or not name.strip() or len(name) > 60:
+        raise ConfigError("reception.name : nom manquant ou trop long (60 caractères au plus)")
+    close_ms = raw.get("close_after_ms", d.close_after_s * 1000)
+    if (
+        not isinstance(close_ms, int | float)
+        or isinstance(close_ms, bool)
+        or not 40 <= close_ms <= MAX_CLOSE_AFTER_MS
+    ):
+        raise ConfigError(f"reception.close_after_ms doit être entre 40 et {MAX_CLOSE_AFTER_MS}")
+    return ReceptionConfig(
+        name=name.strip(),
+        close_after_s=float(close_ms) / 1000,
+        history=_positive_int(raw.get("history", d.history), "reception.history"),
+        subscriber_queue=_positive_int(
+            raw.get("subscriber_queue", d.subscriber_queue), "reception.subscriber_queue"
+        ),
+    )
+
+
 def load_settings(path: Path | None = None) -> Settings:
     """Lit la configuration. Chemin : argument, sinon `SRS_GATEWAY_CONFIG`, sinon `./config.toml`."""
     path = path or Path(os.environ.get(ENV_CONFIG) or DEFAULT_CONFIG)
@@ -217,7 +256,10 @@ def load_settings(path: Path | None = None) -> Settings:
         host = s.get("host")
         if not isinstance(host, str) or not host:
             raise ConfigError(f"servers : hôte manquant pour le port {port}")
-        servers.append(ServerConfig(srs_port=port, host=host))
+        receive = s.get("receive", True)
+        if not isinstance(receive, bool):
+            raise ConfigError(f"servers : receive doit valoir true ou false (port {port})")
+        servers.append(ServerConfig(srs_port=port, host=host, receive=receive))
     if not servers:
         raise ConfigError("aucun serveur SRS dans [[servers]]")
     if len({s.srs_port for s in servers}) != len(servers):
@@ -274,6 +316,7 @@ def load_settings(path: Path | None = None) -> Settings:
         raise ConfigError(f"canal par défaut inconnu : {default_channel}")
 
     clients, warnings = _clients(raw.get("clients"), gateway, base)
+    reception = _reception(raw.get("reception", {}))
     return Settings(
         clients=clients,
         warnings=warnings,
@@ -290,6 +333,7 @@ def load_settings(path: Path | None = None) -> Settings:
         tts_threads=_positive_int(tts.get("threads", 1), "tts.threads"),
         opus_library=raw.get("opus", {}).get("library") or None,
         limits=limits,
+        reception=reception,
         speech=_speech(raw.get("speech", {})),
         log_level=str(gateway.get("log_level", "INFO")).upper(),
     )

@@ -11,6 +11,7 @@ from typing import Protocol
 import numpy as np
 
 from .config import Settings
+from .receiver import ServerReceiver
 from .srs_client import SrsConnection, Timing
 from .transmitter import ServerTransmitter
 
@@ -32,6 +33,7 @@ class ServerLink:
     srs_port: int
     channels: dict[str, list[SrsConnection]]
     transmitter: ServerTransmitter
+    receiver: ServerReceiver | None = None  # None : réception coupée sur ce serveur (`receive = false`)
 
     @property
     def connections(self) -> list[SrsConnection]:
@@ -75,20 +77,37 @@ class Gateway:
             tx = ServerTransmitter(
                 f"{s.host}:{s.srs_port}", channels, opus_lib, settle_s, settings.limits.max_queue
             )
-            self.links[s.srs_port] = ServerLink(s.srs_port, channels, tx)
+            link = ServerLink(s.srs_port, channels, tx)
+            if s.receive:
+                rx = settings.reception
+                link.receiver = ServerReceiver(
+                    s.srs_port,
+                    s.host,
+                    rx.name,
+                    own_guids=(c.guid for c in link.connections),
+                    close_after_s=rx.close_after_s,
+                    history_size=rx.history,
+                    queue_size=rx.subscriber_queue,
+                    timing=timing,
+                )
+            self.links[s.srs_port] = link
 
     async def start(self) -> None:
         for link in self.links.values():
             for conn in link.connections:
                 conn.start()
             link.transmitter.start()
+            if link.receiver is not None:
+                link.receiver.start()
         log.info(
-            "Passerelle : %d serveur(s) SRS, canaux %s",
+            "Passerelle : %d serveur(s) SRS, canaux %s, réception sur %s",
             len(self.links),
             ", ".join(f"{c.id} ({c.connections})" for c in self.settings.channels),
+            ", ".join(str(p) for p, link in self.links.items() if link.receiver) or "aucun",
         )
 
     async def close(self) -> None:
         await asyncio.gather(*(link.transmitter.close() for link in self.links.values()))
         await asyncio.gather(*(c.close() for link in self.links.values() for c in link.connections))
+        await asyncio.gather(*(link.receiver.close() for link in self.links.values() if link.receiver))
         self.tts.close()

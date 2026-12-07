@@ -2,6 +2,8 @@
 
 Il répond au SYNC, renvoie le GUID reçu en UDP (mise en route), enregistre tout ce qu'il reçoit.
 Des interrupteurs simulent les pannes : couper l'écho UDP, fermer les connexions, refuser la version.
+Comme SRS, il envoie aux clients marqués `Gateway` tous les paquets voix qu'il reçoit des autres ;
+`inject_voice` simule un pilote qui parle, `send_tcp` un message de l'annuaire.
 """
 
 from __future__ import annotations
@@ -33,6 +35,9 @@ class FakeSrsServer:
     udp_pings: int = 0
     connections: int = 0
     ignore_syncs: int = 0  # nombre de SYNC laissés sans réponse, comme SRS 2.4.1.0 en concurrence
+    directory: list[dict] = field(default_factory=list)  # `Clients` de la réponse SYNC
+    gateway_guids: set[str] = field(default_factory=set)  # clients dont le SYNC porte `Gateway: true`
+    udp_addrs: dict[str, tuple] = field(default_factory=dict)  # GUID → adresse UDP (vue au ping)
 
     def __post_init__(self):
         self._server: asyncio.base_events.Server | None = None
@@ -88,6 +93,8 @@ class FakeSrsServer:
                 msg = json.loads(line)
                 self.messages.append(msg)
                 if msg["MsgType"] == MsgType.SYNC:
+                    if msg.get("Client", {}).get("Gateway") is True:
+                        self.gateway_guids.add(msg["Client"]["ClientGuid"])
                     if self.ignore_syncs > 0:
                         self.ignore_syncs -= 1
                         continue
@@ -97,7 +104,7 @@ class FakeSrsServer:
                         reply = {
                             "MsgType": int(MsgType.SYNC),
                             "Version": self.version,
-                            "Clients": [],
+                            "Clients": self.directory,
                             "ServerSettings": {"COALITION_AUDIO_SECURITY": "False"},
                         }
                     writer.write((json.dumps(reply) + "\n").encode())
@@ -106,6 +113,25 @@ class FakeSrsServer:
             pass
         finally:
             writer.close()
+
+    def send_tcp(self, msg: dict) -> None:
+        line = (json.dumps(msg) + "\n").encode()
+        for w in self._writers:
+            w.write(line)
+
+    def relay(self, raw: bytes, sender_guid: str | None = None) -> int:
+        """Envoie un paquet voix aux clients Gateway, sauf à son émetteur ; rend le nombre d'envois."""
+        sent = 0
+        for guid in self.gateway_guids:
+            addr = self.udp_addrs.get(guid)
+            if addr is not None and guid != sender_guid:
+                self._udp.sendto(raw, addr)
+                sent += 1
+        return sent
+
+    def inject_voice(self, packet: VoicePacket) -> int:
+        """Un pilote parle : le paquet part vers les clients Gateway."""
+        return self.relay(packet.encode(), packet.sender_guid)
 
 
 class _Udp(asyncio.DatagramProtocol):
@@ -118,7 +144,10 @@ class _Udp(asyncio.DatagramProtocol):
     def datagram_received(self, data: bytes, addr) -> None:
         if len(data) == GUID_LEN:
             self.server.udp_pings += 1
+            self.server.udp_addrs[data.decode("ascii")] = addr
             if self.server.udp_echo:
                 self.transport.sendto(data, addr)
         else:
-            self.server.voice.append(Received(time.monotonic(), VoicePacket.decode(data)))
+            packet = VoicePacket.decode(data)
+            self.server.voice.append(Received(time.monotonic(), packet))
+            self.server.relay(data, packet.sender_guid)

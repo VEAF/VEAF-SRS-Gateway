@@ -52,6 +52,7 @@ async def setup(fake_srs, opus_lib):
     await gateway.start()
     for conn in gateway.links[fake_srs.port].connections:
         await conn.wait_connected(2)
+    await gateway.links[fake_srs.port].receiver.conn.wait_connected(2)
     app = create_app(gateway)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gw") as client:
         yield client, gateway, tts, fake_srs.port
@@ -219,8 +220,10 @@ async def test_health(setup):
         "srs_version": "2.4.1.0",
         "connections_up": 3,
         "connections_total": 3,
+        "receiving": True,
     }
     assert servers[5999]["connected"] is False
+    assert servers[5999]["receiving"] is False
 
 
 def meta(port, **kw):
