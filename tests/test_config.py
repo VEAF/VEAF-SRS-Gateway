@@ -1,6 +1,6 @@
 import pytest
 
-from srs_gateway.config import ENV_API_KEY, ConfigError, load_settings
+from srs_gateway.config import ENV_API_KEY, LEGACY_CLIENT, MIN_KEY_LENGTH, ConfigError, load_settings
 from srs_gateway.radio_speech import DEFAULT_WORDS, Pause
 
 BASE = """
@@ -20,7 +20,8 @@ def write(tmp_path, text):
 def test_minimal_config_with_key_in_env(tmp_path, monkeypatch):
     monkeypatch.setenv(ENV_API_KEY, KEY)
     s = load_settings(write(tmp_path, BASE))
-    assert s.api_key == KEY
+    assert [(c.name, c.key) for c in s.clients] == [(LEGACY_CLIENT, KEY)]  # sans [[clients]] : « default »
+    assert s.warnings == ()
     assert [(c.id, c.name, c.connections) for c in s.channels] == [("missions", "VEAF Missions", 3)]
     assert s.default_channel == "missions"
     assert s.limits.max_queue == 20
@@ -55,7 +56,78 @@ def test_key_from_file(tmp_path, monkeypatch):
     monkeypatch.delenv(ENV_API_KEY, raising=False)
     (tmp_path / "cle").write_text(KEY + "\n", encoding="utf-8")
     s = load_settings(write(tmp_path, '[gateway]\napi_key_file = "cle"\n' + BASE))
-    assert s.api_key == KEY
+    assert [(c.name, c.key) for c in s.clients] == [("default", KEY)]
+
+
+CLIENTS = """
+[[clients]]
+name = "bot"
+key_env = "TEST_KEY_BOT"
+
+[[clients]]
+name = "site"
+key_env = "TEST_KEY_SITE"
+"""
+BOT_KEY, SITE_KEY = "cle-du-bot-0123456789", "cle-du-site-0123456789"
+
+
+def test_clients_each_with_its_key(tmp_path, monkeypatch):
+    monkeypatch.delenv(ENV_API_KEY, raising=False)
+    monkeypatch.setenv("TEST_KEY_BOT", BOT_KEY)
+    monkeypatch.setenv("TEST_KEY_SITE", SITE_KEY + "\n")  # espaces autour retirés
+    s = load_settings(write(tmp_path, CLIENTS + BASE))
+    assert [(c.name, c.key) for c in s.clients] == [("bot", BOT_KEY), ("site", SITE_KEY)]
+    assert s.warnings == ()
+    assert BOT_KEY not in repr(s)  # une clé ne s'affiche jamais
+
+
+def test_clients_ignore_the_single_key_with_a_warning(tmp_path, monkeypatch):
+    monkeypatch.setenv(ENV_API_KEY, KEY)
+    monkeypatch.setenv("TEST_KEY_BOT", BOT_KEY)
+    monkeypatch.setenv("TEST_KEY_SITE", SITE_KEY)
+    s = load_settings(write(tmp_path, CLIENTS + BASE))
+    assert KEY not in [c.key for c in s.clients]
+    assert s.warnings == (f"{ENV_API_KEY} est ignorée : la configuration déclare des [[clients]]",)
+
+
+def test_a_client_can_keep_the_old_key(tmp_path, monkeypatch):
+    """Passage aux clés par client : le site garde l'ancienne clé, le bot en reçoit une neuve."""
+    monkeypatch.setenv(ENV_API_KEY, KEY)
+    monkeypatch.setenv("TEST_KEY_BOT", BOT_KEY)
+    text = CLIENTS.replace('"TEST_KEY_SITE"', f'"{ENV_API_KEY}"') + BASE
+    s = load_settings(write(tmp_path, text))
+    assert [(c.name, c.key) for c in s.clients] == [("bot", BOT_KEY), ("site", KEY)]
+    assert s.warnings == ()
+
+
+@pytest.mark.parametrize(
+    ("text", "bot_key", "site_key", "message"),
+    [
+        (CLIENTS, BOT_KEY, BOT_KEY, "même clé"),
+        (CLIENTS, BOT_KEY, None, "TEST_KEY_SITE"),
+        (CLIENTS, BOT_KEY, "x" * (MIN_KEY_LENGTH - 1), "trop courte"),
+        (CLIENTS.replace('"site"', '"bot"'), BOT_KEY, SITE_KEY, "même nom"),
+        (CLIENTS.replace('"site"', '"Site Web"'), BOT_KEY, SITE_KEY, "nom de client invalide"),
+        (CLIENTS.replace('"TEST_KEY_SITE"', '"la-cle"'), BOT_KEY, SITE_KEY, "key_env"),
+        (
+            CLIENTS.replace('key_env = "TEST_KEY_SITE"', 'key = "en-clair-0123456789"'),
+            BOT_KEY,
+            None,
+            "key_env",
+        ),
+        ('clients = "bot"\n', BOT_KEY, SITE_KEY, "liste"),
+        ("clients = []\n", BOT_KEY, SITE_KEY, "liste"),
+    ],
+)
+def test_invalid_clients(tmp_path, monkeypatch, text, bot_key, site_key, message):
+    monkeypatch.setenv(ENV_API_KEY, KEY)
+    for env, value in (("TEST_KEY_BOT", bot_key), ("TEST_KEY_SITE", site_key)):
+        if value is None:
+            monkeypatch.delenv(env, raising=False)
+        else:
+            monkeypatch.setenv(env, value)
+    with pytest.raises(ConfigError, match=message):
+        load_settings(write(tmp_path, text + BASE))
 
 
 @pytest.mark.parametrize(

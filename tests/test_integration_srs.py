@@ -21,7 +21,7 @@ import pytest
 from conftest import tone
 
 from srs_gateway.api import create_app
-from srs_gateway.config import ChannelConfig, ServerConfig, Settings
+from srs_gateway.config import ApiClient, ChannelConfig, ServerConfig, Settings
 from srs_gateway.gateway import Gateway
 from srs_gateway.opus import Decoder
 from srs_gateway.protocol import (
@@ -151,7 +151,7 @@ class ToneTts:
 @pytest.fixture
 async def stack(srs_server, opus_lib, tmp_path):
     settings = Settings(
-        api_key=KEY,
+        clients=(ApiClient("bot", KEY),),
         servers=[ServerConfig(srs_server, "127.0.0.1")],
         channels=[ChannelConfig("missions", "VEAF Missions", 3), ChannelConfig("atc", "VEAF ATC", 1)],
     )

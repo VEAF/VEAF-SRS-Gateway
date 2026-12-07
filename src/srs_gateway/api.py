@@ -83,11 +83,32 @@ def _clean(text: str) -> str:
 _api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 
+def _caller(request: Request) -> str:
+    """Adresse de l'appelant pour les journaux : derrière nginx-proxy, celle qu'il transmet."""
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0]
+    return _clean(forwarded)[:64] or (request.client.host if request.client else "?")
+
+
 def check_key(request: Request, key: Annotated[str | None, Depends(_api_key_header)]) -> None:
-    """Clé d'API en en-tête `X-API-Key`, comparée en temps constant. Vérifiée avant de lire le corps."""
-    expected = request.app.state.gateway.settings.api_key
-    if not key or not hmac.compare_digest(key.encode(), expected.encode()):
+    """Clé d'API en en-tête `X-API-Key`, vérifiée avant de lire le corps. Attribue la requête à son
+    client (`request.state.client`).
+
+    Chaque clé déclarée est comparée en temps constant, toutes à chaque fois : le temps de réponse ne
+    dit pas quelle clé ressemble à celle reçue.
+    """
+    client = None
+    if key:
+        received = key.encode()
+        for candidate in request.app.state.gateway.settings.clients:
+            if hmac.compare_digest(received, candidate.key.encode()):
+                client = candidate.name
+    if client is None:
+        log.warning(
+            "Refus 401 %s %s depuis %s, client inconnu : %s",
+            request.method, request.url.path, _caller(request), "clé fausse" if key else "pas de clé",
+        )  # fmt: skip
         raise HTTPException(status_code=401, detail="clé absente ou fausse")
+    request.state.client = client
 
 
 def create_app(gateway: Gateway) -> FastAPI:
@@ -164,7 +185,7 @@ def create_app(gateway: Gateway) -> FastAPI:
                 detail=f"file pleine : {limits.max_queue} messages du canal {channel} en attente",
             )
 
-    def build_message(meta: MetaIn, channel: str, name: str, audio, label: str) -> Message:
+    def build_message(request: Request, meta: MetaIn, channel: str, name: str, audio, label: str) -> Message:
         mods = [Modulation[m] for m in meta.modulations]
         if len(mods) == 1:
             mods = mods * len(meta.frequencies)
@@ -180,6 +201,7 @@ def create_app(gateway: Gateway) -> FastAPI:
             audio=audio,
             channel=channel,
             label=label,
+            client=request.state.client,
         )
 
     def accepted(link: ServerLink, message: Message) -> JSONResponse:
@@ -212,7 +234,7 @@ def create_app(gateway: Gateway) -> FastAPI:
         async def audio():
             return await gateway.tts.synthesize(text, voice)
 
-        return accepted(link, build_message(req, channel, name, audio, f"{voice} : {text[:60]}"))
+        return accepted(link, build_message(request, req, channel, name, audio, f"{voice} : {text[:60]}"))
 
     @app.post("/play", dependencies=[Depends(check_key)])
     async def play(request: Request):
@@ -250,7 +272,9 @@ def create_app(gateway: Gateway) -> FastAPI:
 
         return accepted(
             link,
-            build_message(meta, channel, name, audio, f"fichier {_clean(upload.filename or '')[:80] or '?'}"),
+            build_message(
+                request, meta, channel, name, audio, f"fichier {_clean(upload.filename or '')[:80] or '?'}"
+            ),
         )
 
     @app.get("/health", dependencies=[Depends(check_key)])
