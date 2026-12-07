@@ -54,6 +54,7 @@ def main(argv: list[str] | None = None) -> int:
         port=settings.listen_port,
         log_level=settings.log_level.lower(),
         proxy_headers=True,
+        ws="websockets-sansio",  # client web (étape c)
     )
     return 0
 
