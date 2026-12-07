@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import socket
 import time
 from dataclasses import dataclass, field
@@ -45,22 +46,31 @@ class FakeSrsServer:
         self._writers: list[asyncio.StreamWriter] = []
 
     async def start(self) -> FakeSrsServer:
+        """Écoute sur un port libre à la fois en TCP et en UDP.
+
+        Windows (Hyper-V, WSL) réserve des plages de ports en UDP seulement, par blocs de 100, et donne
+        les ports éphémères TCP dans l'ordre : quand ce compteur traverse une plage réservée, tous les
+        essais sur « le port TCP suivant » échouent en UDP. Après le premier essai, on tire donc le port
+        au hasard dans la plage dynamique.
+        """
         loop = asyncio.get_running_loop()
-        for _ in range(20):  # trouver un port libre à la fois en TCP et en UDP
+        error: OSError | None = None
+        for attempt in range(200):
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.bind((self.host, 0))
-            port = sock.getsockname()[1]
             try:
+                sock.bind((self.host, 0 if attempt == 0 else random.randrange(49152, 65536)))
+                port = sock.getsockname()[1]
                 self._udp, _ = await loop.create_datagram_endpoint(
                     lambda: _Udp(self), local_addr=(self.host, port)
                 )
-            except OSError:
+            except OSError as e:
                 sock.close()
+                error = e
                 continue
             self.port = port
             self._server = await asyncio.start_server(self._handle, sock=sock)
             return self
-        raise RuntimeError("aucun port libre")
+        raise RuntimeError("aucun port libre à la fois en TCP et en UDP") from error
 
     async def stop(self) -> None:
         self.drop_connections()

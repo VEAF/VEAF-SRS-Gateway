@@ -5,8 +5,8 @@ Passerelle SRS persistante pour les serveurs DCS de la VEAF.
 Elle remplace l'appel à `DCS-SR-ExternalAudio.exe` que font les missions à chaque message : un service tient des connexions permanentes avec chaque serveur SRS et y parle par synthèse vocale (Piper) ou en lisant un fichier MP3/OGG.
 Plus de fenêtre ni de process par message, plus de texte qui passe par le shell.
 
-Statut : étape (a), « parler », implémentée ; réception en mode Gateway implémentée, sans transcription (brique du client web).
-Le client web (étape c) vient ensuite ; la transcription est reportée.
+Statut : étape (a), « parler », implémentée ; réception en mode Gateway implémentée, sans transcription ; client web (étape c) implémenté, avec son composant sur le site.
+La transcription est reportée.
 L'étude complète est dans [docs/ETUDE.md](docs/ETUDE.md), l'API dans [docs/API.md](docs/API.md).
 
 Licence : GPL-3.0 (voir `LICENSE`).
@@ -32,6 +32,10 @@ Licence : GPL-3.0 (voir `LICENSE`).
   Une interface interne d'abonnement par fréquence prépare le client web.
   Détail : [docs/API.md](docs/API.md), « Ajout du 2026-12-07 (quater) : réception ».
 - API HTTP : `POST /say`, `POST /play`, `GET /health`, `GET /activity`, avec une clé en en-tête `X-API-Key` ; une clé par client (le bot, le site), dont le nom apparaît dans les journaux.
+- Client web : un membre du site écoute et parle depuis son navigateur, par un WebSocket relayé par le nginx du site.
+  Le site demande un ticket à usage unique (`POST /web/tickets`) ; chaque utilisateur web devient un client virtuel SRS, « WEB <pseudo> », que les pilotes voient et entendent.
+  La passerelle relaie l'Opus tel quel dans les deux sens, sans le décoder.
+  Détail : [docs/API.md](docs/API.md), « Ajout du 2026-12-07 (quinquies) : client web » ; mesure de charge : [docs/ETUDE.md](docs/ETUDE.md), §13.
 
 ## Choix techniques
 
@@ -102,6 +106,8 @@ Chaque connexion est un client SRS de plus sur chaque serveur : 3 connexions et 
 
 La réception ouvre une connexion d'écoute de plus par serveur, sauf si le bloc `[[servers]]` dit `receive = false`.
 La section `[reception]` règle son nom (`name`, « VEAF Écoute »), le silence qui ferme une transmission (`close_after_ms`, 300), la taille de l'historique (`history`, 50 par serveur) et la file de chaque abonné (`subscriber_queue`, 50 paquets).
+
+La section `[web]` règle le client web : clients qui demandent des tickets (`ticket_clients`, `["site"]`), préfixe de l'indicatif (`"WEB "`), nombre de sessions (`max_sessions`, 20 ; `max_sessions_per_server`, 10), durée maximale d'une émission (`max_tx_s`, 60) et fréquences de garde réservées aux admins.
 
 Les voix Piper (`<voix>.onnx` et `<voix>.onnx.json`) vont dans `voices_dir`.
 Une voix listée dans `allowed_voices` mais absente du disque est ignorée, avec un avertissement ; la voix par défaut doit être là, sinon le service ne démarre pas.
@@ -209,6 +215,27 @@ deny all;
 ```
 
 Ni la clé ni l'adresse IP ne vont dans le dépôt.
+
+### Client web : réseau du site
+
+Le navigateur n'atteint pas la passerelle directement : le nginx du site relaie `/srs/ws` vers `srs-gateway:8080`.
+La passerelle doit donc être aussi sur le réseau Docker du site, `website_default`.
+Dans `docker-compose.override.yml`, en plus de `webproxy` :
+
+```yaml
+services:
+  srs-gateway:
+    networks:
+      - default
+      - webproxy
+      - website_default
+
+networks:
+  website_default:
+    external: true
+```
+
+Le client `site` de `[[clients]]` doit exister : c'est sa clé qui demande les tickets (`[web] ticket_clients`).
 
 ### Étapes
 

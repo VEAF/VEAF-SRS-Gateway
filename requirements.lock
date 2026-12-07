@@ -59,3 +59,5 @@ typing-inspection==0.4.5
     #   pydantic
 uvicorn==0.56.0
     # via srs-gateway (pyproject.toml)
+websockets==17.4
+    # via srs-gateway (pyproject.toml)

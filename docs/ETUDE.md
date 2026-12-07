@@ -705,6 +705,65 @@ La mémoire est celle de tout le processus Python (interpréteur et modules comp
 Sur le i9-9900K de docker2, plus lent cœur pour cœur, la charge devrait rester de l'ordre de 1 à 2 % d'un cœur pour 10 émetteurs (estimation, non mesurée).
 Le faux serveur ne fait pas le travail du vrai : le coût réseau du serveur SRS n'est pas compté ici.
 
+
+## 13. Client web (étape c)
+
+Date : 2026-12-07. Code dans `src/srs_gateway/web.py`, API dans `docs/API.md`, « Ajout du 2026-12-07 (quinquies) : client web ».
+Le composant du site (page Radio, « Radio en direct ») est dans le dépôt `website-2026`.
+
+Ce qui s'écarte du §7 :
+
+1. **Ticket à usage unique plutôt que jeton signé** (§7.5).
+   Le backend du site demande un ticket à la passerelle avec sa clé (`POST /web/tickets`) ; le ticket sert une fois, dans les 60 s.
+   Pas de secret partagé à gérer entre le site et la passerelle, et la passerelle n'a toujours pas besoin de la base du site.
+   Le navigateur envoie le ticket dans le premier message du WebSocket, jamais dans l'URL : les relais HTTP (nginx du site, `nginx-proxy`) journalisent les URL.
+   Le droit n'étant vérifié qu'au ticket, une session dure au plus 2 h (`max_session_s`) ; le composant du site redemande alors un ticket et se reconnecte seul.
+2. **Le navigateur passe par le site**, pas par `nginx-proxy` de docker2 vers la passerelle : le nginx du site relaie `/srs/ws` vers `srs-gateway:8080` sur le réseau Docker `website_default`.
+   La passerelle reste non publique.
+3. **Droits** : écoute et émission demandent toutes deux le rôle radio du site ; bannissements et limite de débit du site s'appliquent ; la garde (243.0, 121.5) est réservée aux admins.
+   Un bannissement ferme la session web en cours (`/web/kick`).
+4. **Pas de repli PCM** : un navigateur sans WebCodecs voit un message « navigateur non compatible ».
+5. **Pas d'effet « radio »** (§7.3) : le son est joué tel quel.
+6. **Clients virtuels redéclarés** : SRS 2.4.1.0 ignore un `GATEWAY_CLIENT_FULL_UPDATE` sur un GUID connu (mesuré : les radios restent coupées).
+   Pour un nouveau réglage, la passerelle retire puis redéclare le client virtuel.
+7. **Les utilisateurs web comptent comme des pilotes** pour `/activity` et `busy` : leurs GUID ne sont pas dans `own_guids`.
+
+Vérifié :
+
+- contre un serveur `SRS-Server-Commandline.exe` 2.4.1.0 local (`tests/test_integration_srs.py`, `test_web_client_as_virtual_client`) : un pilote bleu voit « WEB Zip » avec sa radio, la suit quand elle change de réglage et entend sa voix, un pilote rouge ne l'entend pas (sécurité par coalition) ; l'utilisateur web entend le bleu et pas le rouge ;
+- dans Chromium, page de test jetable contre SRS 2.4.1.0 et la passerelle en local : une sinusoïde passe par le vrai chemin du micro du composant (MediaStream, AudioWorklet, rééchantillonnage à 16 kHz, `AudioEncoder` à 24 kbit/s), monte par un premier WebSocket, traverse SRS, redescend vers une seconde session et se décode ; 76 trames émises, 76 reçues, 76 décodées (48 kHz en sortie, amplitude intacte), environ 23 kbit/s ;
+- pas encore : Firefox et Safari avec le composant réel, un vrai micro, un client SRS de pilote à l'oreille, et docker2.
+
+Mesure de charge (`spikes/s5_web_load/load_web.py`), 2026-12-07, sur le PC de David (Ryzen 7 7800X3D), pas sur docker2.
+Un vrai serveur SRS 2.4.1.0 local, la passerelle dans son propre processus, deux pilotes qui parlent sans arrêt sur 251.0 et 124.0 (25 paquets/s de 81 octets d'Opus), N navigateurs simulés réglés sur 251.0, 124.0 et 30.0.
+Dans les deux dernières lignes, quelques navigateurs émettent aussi en continu sur 30.0 (25 trames/s de 96 octets).
+Mesure sur 30 s après 5 s de chauffe, deux passages ; la fourchette donne les deux valeurs.
+
+| Navigateurs | Dont émettent | CPU de la passerelle | Mémoire de la passerelle | Descente par navigateur | CPU du serveur SRS |
+|---|---|---|---|---|---|
+| 0 | 0 | 0,3 à 0,4 % d'un cœur | 67 Mo | — | 0,9 % |
+| 10 | 0 | 3,4 à 4,2 % | 70 Mo | 37 kbit/s | 0,7 % |
+| 20 | 0 | 6,6 à 8,1 % | 73 Mo | 37 à 38 kbit/s | 0,8 à 0,9 % |
+| 50 | 0 | 15,0 à 15,2 % | 84 à 85 Mo | 37 kbit/s | 0,9 à 1,1 % |
+| 100 | 0 | 29,3 à 31,7 % | 96 Mo | 37 kbit/s | 0,6 à 1,1 % |
+| 20 | 2 | 11,6 à 11,7 % | 73 Mo | 76 kbit/s | 1,7 à 2,1 % |
+| 50 | 5 | 38,3 à 41,5 % | 80 à 82 Mo | 135 kbit/s | 1,9 à 3,1 % |
+
+Aucune session perdue.
+Ce qui coûte, c'est le nombre de voix descendues : environ 0,12 à 0,15 % d'un cœur par navigateur et par émetteur entendu, et 18,5 kbit/s par voix entendue.
+Les deux pilotes de la mesure parlent sans arrêt : c'est un cas pessimiste ; sur un serveur VEAF, une ou deux voix à la fois est l'ordinaire.
+Le serveur SRS ne voit presque rien : la passerelle reçoit chaque paquet une fois, quel que soit le nombre de navigateurs.
+La passerelle tourne sur un seul cœur (une boucle asyncio) : vers 600 à 800 couples « navigateur, voix » en même temps, elle approcherait le cœur entier (extrapolation, non mesurée).
+Sur le i9-9900K de docker2, plus lent cœur pour cœur, compter un peu plus (estimation, non mesurée).
+Limite livrée : 20 sessions au total, 10 par serveur (`[web]`), soit moins de 10 % d'un cœur dans le cas pessimiste ; à relever après une mesure sur docker2.
+
+### Instabilités connues du test d'intégration SRS (2026-12-07)
+
+`test_integration_srs` perd parfois un paquet voix : 89 reçus sur 90 envoyés, via le vrai serveur SRS en local, sur cette PR comme sur `main`.
+Lors de dix passages de `main`, le serveur SRS du test est aussi resté une fois injoignable 10 s sur le port 5998, et les tests suivants n'ont pas pu se connecter.
+La cause des deux n'est pas trouvée.
+On les laisse de côté : à reprendre si des pertes de paquets se voient en vrai, sur un serveur VEAF.
+
 ---
 
 ## Inconnues restantes

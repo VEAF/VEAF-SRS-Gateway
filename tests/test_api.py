@@ -221,6 +221,7 @@ async def test_health(setup):
         "connections_up": 3,
         "connections_total": 3,
         "receiving": True,
+        "web_sessions": 0,
     }
     assert servers[5999]["connected"] is False
     assert servers[5999]["receiving"] is False
