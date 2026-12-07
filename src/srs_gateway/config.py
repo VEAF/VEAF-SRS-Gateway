@@ -8,7 +8,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .radio_speech import DEFAULT_WORDS, RadioSpeech
+from .radio_speech import DEFAULT_PAUSES, DEFAULT_WORDS, Pause, RadioSpeech
 
 ENV_CONFIG = "SRS_GATEWAY_CONFIG"
 ENV_API_KEY = "SRS_GATEWAY_API_KEY"
@@ -110,8 +110,14 @@ def _non_negative_int(value, what: str) -> int:
     return value
 
 
+# Clés de [speech] pour les silences d'une coordonnée, en secondes.
+PAUSE_KEYS = {"pause_symbol": Pause.SYMBOL, "pause_group": Pause.GROUP, "pause_lat_lon": Pause.LAT_LON}
+MAX_PAUSE_S = 10.0
+
+
 def _speech(raw: dict) -> RadioSpeech:
-    """Section [speech] : sigles dits comme un mot (`words`), remplacements (`[speech.lexicon]`)."""
+    """Section [speech] : sigles dits comme un mot (`words`), remplacements (`[speech.lexicon]`),
+    silences d'une coordonnée (`pause_symbol`, `pause_group`, `pause_lat_lon`)."""
     if not isinstance(raw, dict):
         raise ConfigError("[speech] doit être une section")
     words = raw.get("words", list(DEFAULT_WORDS))
@@ -122,7 +128,13 @@ def _speech(raw: dict) -> RadioSpeech:
         isinstance(k, str) and k.strip() and isinstance(v, str) for k, v in lexicon.items()
     ):
         raise ConfigError("speech.lexicon doit associer un mot à un texte")
-    return RadioSpeech.create([w.strip() for w in words], {k.strip(): v for k, v in lexicon.items()})
+    pauses = {}
+    for key, pause in PAUSE_KEYS.items():
+        value = raw.get(key, DEFAULT_PAUSES[pause])
+        if not isinstance(value, int | float) or isinstance(value, bool) or not 0 <= value <= MAX_PAUSE_S:
+            raise ConfigError(f"speech.{key} doit être un nombre de secondes entre 0 et {MAX_PAUSE_S:g}")
+        pauses[pause] = float(value)
+    return RadioSpeech.create([w.strip() for w in words], {k.strip(): v for k, v in lexicon.items()}, pauses)
 
 
 def load_settings(path: Path | None = None) -> Settings:

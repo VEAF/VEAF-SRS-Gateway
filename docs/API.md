@@ -136,11 +136,11 @@ Un `400` ne renvoie jamais le texte reçu : il peut venir d'un marqueur F10.
 
 ### Parler radio
 
-Avant la synthèse, la passerelle réécrit le texte comme un opérateur le dirait à la radio : c'est la règle « parler radio » (`src/srs_gateway/radio_speech.py`, version 1).
+Avant la synthèse, la passerelle réécrit le texte comme un opérateur le dirait à la radio : c'est la règle « parler radio » (`src/srs_gateway/radio_speech.py`, version 2).
 Elle vaut pour tous les canaux et toutes les requêtes `/say` dont la voix est française (`fr_…`).
 Avec une voix d'une autre langue, le texte part tel quel : la règle produit des mots français.
 Le contrat ne change pas : le champ `text` reste le texte écrit, et les journaux gardent ce texte-là.
-Le cache TTS est indexé sur le texte réécrit : un changement de la règle ne ressert jamais un ancien rendu.
+Le cache TTS est indexé sur le texte réécrit et ses silences : un changement de la règle ou des pauses ne ressert jamais un ancien rendu.
 
 Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), conforme à SERA.14035 : <https://www.sia.aviation-civile.gouv.fr/pub/media/reglementation/file/p/h/phraseo_chap01_2017.pdf>.
 
@@ -151,7 +151,7 @@ Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), 
 | `100`, `200`, `3500`, `12000` | « cent », « deux cents », « trois mille cinq cents », « unité deux mille » : les multiples de cent et de mille en mots | manuel §1-E |
 | `cap 100`, `piste 05`, `QNH 1022`, `transpondeur 2400` | chiffre par chiffre même pour un multiple de cent ; les milliers restent en mots (`QNH 1000` : « mille ») | manuel §1-E |
 | `118.000`, `118.050`, `118,1` | « unité unité huit décimale zéro », « … décimale zéro cinq », « … décimale unité » : les zéros de fin tombent, une décimale reste | manuel §1-F |
-| `N30°33.345 E032°45.444` | « Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, Est zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre » | décision de David (2026-12-07) |
+| `N30°33.345 E032°45.444` | « Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, Est zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre » | décision de David (2026-12-07) ; dite lentement, voir plus bas |
 | `N41°36'12"` | « … trois six minutes unité deux secondes » | même règle |
 | `trafic 11 heures` | « onze heures » : le code horaire, de 1 à 12, se dit en mots | manuel §1-E |
 | `-15°C`, `180°` | « moins unité cinq degrés », « unité huit zéro degrés » | manuel §1-E |
@@ -176,9 +176,23 @@ Graphie d'un sigle épelé, mesurée le 2026-12-07 avec `fr_FR-siwis-medium` : *
 | `V-E-A-F` | un seul mot, mais `I-L-S` devient « yèlès » et `J-T-A-C` « jitacé » |
 | `V.E.A.F` | un seul mot, une lettre par syllabe : c'est ainsi qu'espeak épelle de lui-même `VHF`. Reste : une voyelle suivie d'une lettre qui commence par une voyelle se lie (`I.L.S` → « yèlès », `A.T.I.S` → « a-té-yès ») |
 
+Une coordonnée se dit lentement, pour laisser au pilote le temps de noter (décision de David du 2026-12-07).
+La passerelle synthétise chaque symbole à part, retire le silence que Piper met autour, et recolle les morceaux avec un silence :
+
+| Où | Défaut | Réglage |
+|---|---|---|
+| entre deux symboles d'un même groupe (« trois », « zéro ») | 0,5 s | `pause_symbol` |
+| entre deux groupes : hémisphère, degrés, minutes, décimales, secondes ; et avant et après la coordonnée | 0,75 s | `pause_group` |
+| entre la latitude et la longitude | 1,5 s | `pause_lat_lon` |
+
+`N30°33.345 E032°45.444` : « Nord » · « trois · zéro · degrés » · « trois · trois · minutes » · « décimale · trois · quatre · cinq » ‖ « Èst » · …, soit environ 24 s à l'antenne au lieu de 10.
+Un silence réglé à 0 laisse le texte d'un seul tenant à cet endroit.
+Les fréquences et les autres nombres n'ont pas de silence.
+
 `[speech]` dans la configuration :
 
 - `words` : sigles dits comme un mot. La liste du fichier remplace celle par défaut (`SEAD`, `JTAC`, `NOTAM`, `OK`, `AWACS`).
+- `pause_symbol`, `pause_group`, `pause_lat_lon` : les silences d'une coordonnée, en secondes, de 0 à 10.
 - `[speech.lexicon]` : remplacements mot pour mot, appliqués avant la règle (par exemple `JTAC = "djé-tac"` pour imposer une prononciation). Le texte de remplacement passe ensuite par la règle.
 
 ### Canaux et connexions

@@ -1,6 +1,7 @@
 import pytest
 
 from srs_gateway.config import ENV_API_KEY, ConfigError, load_settings
+from srs_gateway.radio_speech import Pause
 
 BASE = """
 [[servers]]
@@ -41,6 +42,15 @@ def test_speech_defaults_and_overrides(tmp_path, monkeypatch):
     assert s.speech.lexicon == {"JTAC": "djé-tac"}
 
 
+def test_speech_pauses(tmp_path, monkeypatch):
+    monkeypatch.setenv(ENV_API_KEY, KEY)
+    s = load_settings(write(tmp_path, BASE))
+    assert s.speech.pauses == {Pause.SYMBOL: 0.5, Pause.GROUP: 0.75, Pause.LAT_LON: 1.5}
+    text = "[speech]\npause_symbol = 0\npause_group = 1\npause_lat_lon = 2.5\n" + BASE
+    s = load_settings(write(tmp_path, text))
+    assert s.speech.pauses == {Pause.SYMBOL: 0.0, Pause.GROUP: 1.0, Pause.LAT_LON: 2.5}
+
+
 def test_key_from_file(tmp_path, monkeypatch):
     monkeypatch.delenv(ENV_API_KEY, raising=False)
     (tmp_path / "cle").write_text(KEY + "\n", encoding="utf-8")
@@ -69,6 +79,10 @@ def test_key_from_file(tmp_path, monkeypatch):
         ("[speech]\nwords = [1]\n" + BASE, KEY),
         ("[speech.lexicon]\nJTAC = 3\n" + BASE, KEY),
         ('speech = "x"\n' + BASE, KEY),
+        ("[speech]\npause_symbol = -1\n" + BASE, KEY),
+        ('[speech]\npause_group = "1"\n' + BASE, KEY),
+        ("[speech]\npause_lat_lon = 11\n" + BASE, KEY),
+        ("[speech]\npause_lat_lon = true\n" + BASE, KEY),
     ],
 )
 def test_invalid_config(tmp_path, monkeypatch, text, env_key):

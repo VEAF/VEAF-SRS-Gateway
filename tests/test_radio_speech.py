@@ -2,7 +2,7 @@
 
 import pytest
 
-from srs_gateway.radio_speech import RadioSpeech, decimal, digits, integer, spell
+from srs_gateway.radio_speech import Pause, RadioSpeech, decimal, digits, integer, spell
 
 FR, EN = "fr_FR-siwis-medium", "en_GB-cori-medium"
 rule = RadioSpeech.create()
@@ -239,3 +239,77 @@ def test_full_message():
         "cible Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, "
         "Èst zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre."
     )
+
+
+S, G, L = 0.5, 0.75, 1.5  # pauses par défaut : symbole, groupe, latitude/longitude
+
+
+def test_coordinate_segments_three_pause_levels():
+    assert rule.segments("Cible en N41°13.105 E041°51.210, au sol.", FR) == [
+        "Cible en", G,
+        "Nord", G,
+        "quatre", S, "unité", S, "degrés", G,
+        "unité", S, "trois", S, "minutes", G,
+        "décimale", S, "unité", S, "zéro", S, "cinq", L,
+        "Èst", G,
+        "zéro", S, "quatre", S, "unité", S, "degrés", G,
+        "cinq", S, "unité", S, "minutes", G,
+        "décimale", S, "deux", S, "unité", S, "zéro", G,
+        "au sol.",
+    ]  # fmt: skip
+
+
+def test_coordinate_segments_seconds_are_a_group():
+    assert rule.segments("N41°36'12.5\"", FR) == [
+        "Nord", G,
+        "quatre", S, "unité", S, "degrés", G,
+        "trois", S, "six", S, "minutes", G,
+        "unité", S, "deux", S, "secondes", G,
+        "décimale", S, "cinq",
+    ]  # fmt: skip
+
+
+def test_segments_no_pause_at_ends_and_trailing_punctuation_dropped():
+    segs = rule.segments("N30°33 E032°45.", FR)
+    assert segs[0] == "Nord" and segs[-1] == "minutes"
+
+
+def test_text_without_coordinate_is_one_segment():
+    assert rule.segments("Ici VEAF sur 251.000", FR) == ["Ici V.E.A.F sur deux cinq unité décimale zéro"]
+
+
+def test_english_voice_is_one_untouched_segment():
+    assert rule.segments("N30°33.345 E032°45.444", EN) == ["N30°33.345 E032°45.444"]
+
+
+def test_configured_pauses():
+    custom = RadioSpeech.create(pauses={Pause.SYMBOL: 0.2, Pause.GROUP: 1, Pause.LAT_LON: 2})
+    assert custom.segments("N1°2 E3°4", FR) == [
+        "Nord", 1, "unité", 0.2, "degrés", 1, "deux", 0.2, "minutes", 2,
+        "Èst", 1, "trois", 0.2, "degrés", 1, "quatre", 0.2, "minutes",
+    ]  # fmt: skip
+
+
+def test_zero_pause_does_not_cut_the_text():
+    custom = RadioSpeech.create(pauses={Pause.SYMBOL: 0, Pause.GROUP: 0, Pause.LAT_LON: 0})
+    assert custom.segments("A N30°33.3 E032°45.4, B", FR) == [
+        "A Nord trois zéro degrés trois trois minutes décimale trois, "
+        "Èst zéro trois deux degrés quatre cinq minutes décimale quatre, B"
+    ]
+
+
+def test_zero_symbol_pause_keeps_groups_apart():
+    custom = RadioSpeech.create(pauses={Pause.SYMBOL: 0})
+    assert custom.segments("N30°33.3", FR) == [
+        "Nord",
+        G,
+        "trois zéro degrés",
+        G,
+        "trois trois minutes",
+        G,
+        "décimale trois",
+    ]
+
+
+def test_control_characters_from_input_are_not_pauses():
+    assert rule.segments("a\x01b\x02c\x03d", FR) == ["a b c d"]

@@ -12,8 +12,8 @@ import pytest
 from conftest import tone
 
 from srs_gateway.protocol import SAMPLE_RATE
-from srs_gateway.radio_speech import RadioSpeech
-from srs_gateway.tts import PcmCache, TtsEngine, VoiceError
+from srs_gateway.radio_speech import Pause, RadioSpeech
+from srs_gateway.tts import PcmCache, TtsEngine, VoiceError, trim_silence
 
 VOICES_DIR = Path(os.environ.get("SRS_GATEWAY_VOICES_DIR", "voices"))
 EN, FR = "en_GB-cori-medium", "fr_FR-siwis-medium"
@@ -151,3 +151,43 @@ async def test_rule_change_is_not_served_from_cache(fake_engine):
     engine.speech = RadioSpeech.create(words=["SAM"])
     await engine.synthesize("SAM", FR)
     assert [t for _, t in said] == ["S.A.M", "SAM"]
+
+
+def test_trim_silence():
+    sound = tone(0.2, 440)
+    silence = np.zeros(SAMPLE_RATE // 2, dtype=np.int16)
+    pcm = np.concatenate([silence, sound, silence])
+    trimmed = trim_silence(pcm)
+    margin = round(0.02 * SAMPLE_RATE)
+    assert len(sound) <= len(trimmed) <= len(sound) + 2 * margin + 2 * SAMPLE_RATE // 100
+    assert len(trim_silence(pcm, start=False)) > len(silence) + len(sound)
+    assert len(trim_silence(silence)) == 0
+
+
+async def test_coordinate_pauses_are_pcm_silences(fake_engine):
+    engine, said = fake_engine
+    engine.speech = RadioSpeech.create(pauses={Pause.SYMBOL: 0.5, Pause.GROUP: 0.75, Pause.LAT_LON: 1.5})
+    pcm = await engine.synthesize("N1°2 E3°4", FR)
+    texts = [t for _, t in said]
+    assert texts == [
+        "Nord",
+        "unité",
+        "degrés",
+        "deux",
+        "minutes",
+        "Èst",
+        "trois",
+        "degrés",
+        "quatre",
+        "minutes",
+    ]
+    silences = 0.75 * 4 + 0.5 * 4 + 1.5
+    assert len(pcm) >= round(silences * SAMPLE_RATE) + 10 * round(0.1 * SAMPLE_RATE) * 0.9
+
+
+async def test_cache_key_depends_on_pauses(fake_engine):
+    engine, said = fake_engine
+    await engine.synthesize("N1°2", FR)
+    engine.speech = RadioSpeech.create(pauses={Pause.SYMBOL: 1.0})
+    await engine.synthesize("N1°2", FR)
+    assert len(said) == 2 * 5  # la seconde fois, pas de cache : les pauses ont changé

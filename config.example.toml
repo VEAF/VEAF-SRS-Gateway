@@ -74,6 +74,10 @@ max_queue = 20                # messages en attente ou en cours, par canal et pa
 # Règle « parler radio » (voix françaises seulement) : voir docs/API.md, « Parler radio ».
 [speech]
 words = ["SEAD", "JTAC", "NOTAM", "OK", "AWACS"]   # sigles dits comme un mot ; les autres (2 à 5 majuscules) sont épelés
+# Coordonnées dites lentement, pour laisser au pilote le temps de noter (secondes ; 0 = pas de silence) :
+pause_symbol = 0.5      # entre deux symboles d'un même groupe (« trois », « zéro »)
+pause_group = 0.75      # entre deux groupes (« Nord », « trois zéro degrés », « trois trois minutes »…)
+pause_lat_lon = 1.5     # entre la latitude et la longitude
 
 # Remplacements mot pour mot, appliqués avant la règle : pour imposer une prononciation.
 # [speech.lexicon]

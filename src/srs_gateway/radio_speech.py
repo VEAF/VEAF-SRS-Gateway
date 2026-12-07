@@ -13,7 +13,9 @@ https://www.sia.aviation-civile.gouv.fr/pub/media/reglementation/file/p/h/phrase
   118.050 → « … décimale zéro cinq »).
 - Coordonnées : tout chiffre par chiffre, zéros de tête compris, décimales toutes dites (décision de
   David du 2026-12-07) : N30°33.345 → « Nord trois zéro degrés trois trois minutes décimale trois
-  quatre cinq ».
+  quatre cinq ». Dites lentement, pour laisser au pilote le temps de noter : un silence entre deux
+  symboles, un plus long entre deux groupes (hémisphère, degrés, minutes, décimales, secondes), un plus
+  long encore entre la latitude et la longitude (décision de David du 2026-12-07).
 - Code horaire : « 11 heures » → « onze heures » (§1-E, exception à la règle des chiffres).
 - Sigles (2 à 5 majuscules) : épelés (§1-C2, §1-D), sauf ceux de la liste des mots.
 
@@ -25,8 +27,26 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
 
-RULE_VERSION = 1
+RULE_VERSION = 2
+
+
+class Pause(StrEnum):
+    """Repères de silence posés dans le texte pendant la réécriture.
+
+    Des caractères de contrôle : l'API les remplace par des espaces dans le texte reçu, et la règle
+    les retire en entrée ; ils ne peuvent donc pas venir de l'appelant.
+    """
+
+    SYMBOL = "\x01"  # entre deux symboles d'un même groupe (« trois », « zéro »)
+    GROUP = "\x02"  # entre deux groupes (« Nord », « trois zéro degrés », « trois trois minutes »…)
+    LAT_LON = "\x03"  # entre la latitude et la longitude
+
+
+DEFAULT_PAUSES = {Pause.SYMBOL: 0.5, Pause.GROUP: 0.75, Pause.LAT_LON: 1.5}
+_PAUSES_RE = re.compile("([\x01\x02\x03])")
+_AROUND_PAUSE_RE = re.compile(" ?([\x01\x02\x03]) ?")
 
 DIGITS = ("zéro", "unité", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf")
 
@@ -107,16 +127,21 @@ def decimal(whole: str, fraction: str, keep_zeros: bool = False) -> str:
     return f"{digits(whole)} décimale {digits(fraction)}"
 
 
+def _symbols(number: str) -> list[str]:
+    return [DIGITS[int(d)] for d in number]
+
+
 def _coordinate(m: re.Match, offset: int = 0) -> str:
+    """Une latitude ou une longitude : ses groupes et ses symboles séparés par des repères de pause."""
     hemi, deg, minutes, min_frac, sec, sec_frac = m.groups()[offset : offset + 6]
-    parts = [_HEMISPHERES[hemi], digits(deg), "degrés", digits(minutes), "minutes"]
+    groups = [[_HEMISPHERES[hemi]], [*_symbols(deg), "degrés"], [*_symbols(minutes), "minutes"]]
     if min_frac:
-        parts += ["décimale", digits(min_frac)]
+        groups.append(["décimale", *_symbols(min_frac)])
     if sec:
-        parts += [digits(sec), "secondes"]
+        groups.append([*_symbols(sec), "secondes"])
         if sec_frac:
-            parts += ["décimale", digits(sec_frac)]
-    return " ".join(parts)
+            groups.append(["décimale", *_symbols(sec_frac)])
+    return Pause.GROUP.join(Pause.SYMBOL.join(g) for g in groups)
 
 
 def spell(sigle: str) -> str:
@@ -135,26 +160,76 @@ class RadioSpeech:
 
     words: frozenset[str] = field(default_factory=lambda: frozenset(DEFAULT_WORDS))
     lexicon: Mapping[str, str] = field(default_factory=dict)
+    pauses: Mapping[Pause, float] = field(default_factory=lambda: dict(DEFAULT_PAUSES))
 
     @classmethod
-    def create(cls, words: Iterable[str] = DEFAULT_WORDS, lexicon: Mapping[str, str] | None = None):
-        return cls(frozenset(words), dict(lexicon or {}))
+    def create(
+        cls,
+        words: Iterable[str] = DEFAULT_WORDS,
+        lexicon: Mapping[str, str] | None = None,
+        pauses: Mapping[Pause, float] | None = None,
+    ):
+        return cls(frozenset(words), dict(lexicon or {}), {**DEFAULT_PAUSES, **(pauses or {})})
 
     @staticmethod
     def applies_to(voice: str) -> bool:
         return voice.lower().startswith("fr")
 
     def apply(self, text: str, voice: str) -> str:
-        """Texte → texte dit par Piper. Inchangé pour une voix non française."""
+        """Texte → texte dit par Piper, sans les silences. Inchangé pour une voix non française."""
         if not self.applies_to(voice):
             return text
         return self.transform(text)
 
     def transform(self, text: str) -> str:
+        """Le texte réécrit sur une ligne : un silence devient une espace (une virgule entre latitude et
+        longitude)."""
+        marked = self._marked(text).replace(Pause.LAT_LON, ", ")
+        marked = marked.replace(Pause.SYMBOL, " ").replace(Pause.GROUP, " ")
+        return re.sub(r" ([,.])", r"\1", _SPACES_RE.sub(" ", marked)).strip()
+
+    def segments(self, text: str, voice: str) -> list[str | float]:
+        """Ce que Piper dit, morceau par morceau : du texte à synthétiser, ou un silence en secondes.
+
+        Un silence réglé à 0 ne coupe pas le texte. Un texte sans coordonnée donne un seul morceau.
+        """
+        if not self.applies_to(voice):
+            return [text]
+        out: list[str | float] = []
+        for part in _PAUSES_RE.split(self._marked(text)):
+            if part in DEFAULT_PAUSES:
+                seconds = self.pauses[Pause(part)]
+                if seconds > 0:
+                    if out and isinstance(out[-1], str):
+                        out.append(seconds)
+                    elif out:  # deux silences de suite : le plus long
+                        out[-1] = max(out[-1], seconds)
+                    continue  # pas de silence en tête
+                part = ", " if part == Pause.LAT_LON else " "
+            if out and isinstance(out[-1], str):
+                out[-1] += part
+                continue
+            if out:  # après un silence, la virgule qui suivait la coordonnée n'a plus d'objet
+                part = part.lstrip(" ,;")
+            if part.strip(" .,;"):  # une ponctuation seule ne se synthétise pas
+                out.append(part)
+        if out and not isinstance(out[-1], str):
+            out.pop()  # pas de silence en queue
+        return [
+            re.sub(r" ([,.])", r"\1", _SPACES_RE.sub(" ", p)).strip() if isinstance(p, str) else p
+            for p in out
+        ]
+
+    def _marked(self, text: str) -> str:
+        """Le texte réécrit, avec les repères de pause (`Pause`) des coordonnées."""
+        text = _PAUSES_RE.sub(" ", text)
         if self.lexicon:
             text = self._lexicon_re().sub(lambda m: self.lexicon[m.group(0)], text)
-        text = _COORD_PAIR_RE.sub(lambda m: f" {_coordinate(m)}, {_coordinate(m, 6)} ", text)
-        text = _COORD_RE.sub(lambda m: f" {_coordinate(m)} ", text)
+        group = Pause.GROUP
+        text = _COORD_PAIR_RE.sub(
+            lambda m: f"{group}{_coordinate(m)}{Pause.LAT_LON}{_coordinate(m, 6)}{group}", text
+        )
+        text = _COORD_RE.sub(lambda m: f"{group}{_coordinate(m)}{group}", text)
         text = _DEGREES_RE.sub(lambda m: f"{m.group(1)} degrés", text)
         text = _MINUS_RE.sub("moins ", text)
         text = _HYPHEN_RE.sub(" ", text)
@@ -164,6 +239,7 @@ class RadioSpeech:
         text = _INTEGER_RE.sub(lambda m: f" {self._integer(m, source)} ", source)
         text = _SIGLE_RE.sub(lambda m: m.group(0) if m.group(0) in self.words else spell(m.group(0)), text)
         text = _SPACES_RE.sub(" ", text)
+        text = _AROUND_PAUSE_RE.sub(r"\1", text)  # pas d'espace autour d'un repère
         return re.sub(r" ([,.])", r"\1", text).strip()
 
     @staticmethod
