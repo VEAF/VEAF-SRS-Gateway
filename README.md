@@ -2,7 +2,7 @@
 
 Passerelle SRS persistante pour les serveurs DCS de la VEAF.
 
-Elle remplace l'appel à `DCS-SR-ExternalAudio.exe` que font les missions à chaque message : un service tient une connexion par serveur SRS et y parle par synthèse vocale (Piper) ou en lisant un fichier MP3/OGG.
+Elle remplace l'appel à `DCS-SR-ExternalAudio.exe` que font les missions à chaque message : un service tient des connexions permanentes avec chaque serveur SRS et y parle par synthèse vocale (Piper) ou en lisant un fichier MP3/OGG.
 Plus de fenêtre ni de process par message, plus de texte qui passe par le shell.
 
 Statut : étape (a), « parler », implémentée. L'écoute et le client web viendront ensuite.
@@ -12,11 +12,16 @@ Licence : GPL-3.0 (voir `LICENSE`).
 
 ## Ce que fait le service
 
-- Une connexion persistante par serveur SRS de la configuration : synchro TCP, voix UDP, `PING` TCP toutes les 30 s, ping UDP toutes les 15 s, reconnexion automatique avec une attente qui double jusqu'à 60 s.
-- Au repos, la passerelle apparaît dans SRS sous le nom « VEAF Passerelle », coalition 0, sans radio.
-  Pendant un message, elle prend le nom, la coalition et la position du message.
-- Un message à la fois par serveur SRS, trames Opus de 40 ms calées sur l'horloge, numéros de paquet croissants.
-  Pourquoi pas une file par fréquence : voir [docs/API.md](docs/API.md), « Sens de `queued` ».
+- Des canaux d'émission nommés (`[[channels]]`) : chaque canal ouvre ses connexions sur chaque serveur SRS, sous son nom (« VEAF Missions 1, 2, 3 »).
+  La configuration livrée n'a que `missions`, 3 connexions ; une requête choisit son canal par le champ `channel`.
+- Chaque connexion est permanente : synchro TCP, voix UDP, `PING` TCP toutes les 30 s, ping UDP toutes les 15 s, reconnexion automatique avec une attente qui double jusqu'à 60 s.
+- Au repos, une connexion est en coalition 0, sans radio.
+  Pendant un message, elle prend la coalition et la position du message, et garde le nom de son canal : `name` ne sert qu'aux journaux.
+- Une fréquence ne porte qu'une émission de la passerelle à la fois sur un serveur, tous canaux confondus, dans l'ordre d'arrivée.
+  Des fréquences différentes parlent en même temps, dans la limite des connexions de chaque canal.
+  Une connexion émet un message à la fois : trames Opus de 40 ms calées sur l'horloge, numéros de paquet croissants.
+  Détail et raisons : [docs/API.md](docs/API.md), « Précisions de l'implémentation ».
+- File bornée par canal et par serveur (`max_queue`, 20 par défaut) : au-delà, réponse 429.
 - Synthèse Piper sur un seul thread, cache disque des messages déjà dits (même texte, même voix).
 - API HTTP : `POST /say`, `POST /play`, `GET /health`, avec une clé en en-tête `X-API-Key`.
 
@@ -62,6 +67,11 @@ La clé fait au moins 16 caractères. Pour en générer une :
 ```powershell
 python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
+
+Les canaux se déclarent par des blocs `[[channels]]` (`id`, `name`, `connections`).
+Sans bloc, la passerelle crée `missions` (« VEAF Missions », 3 connexions).
+`config.example.toml` donne en commentaire `atc` (4 connexions) et `web` (2 connexions).
+Chaque connexion est un client SRS de plus sur chaque serveur : 3 connexions et 6 serveurs font 18 clients.
 
 Les voix Piper (`<voix>.onnx` et `<voix>.onnx.json`) vont dans `voices_dir`.
 Une voix listée dans `allowed_voices` mais absente du disque est ignorée, avec un avertissement ; la voix par défaut doit être là, sinon le service ne démarre pas.
@@ -112,7 +122,7 @@ $env:OPUS_LIBRARY = "<chemin>\opus.dll"; .venv\Scripts\python -m pytest -q
 
 - Sans `OPUS_LIBRARY`, les tests cherchent la libopus du système (c'est le cas sous Linux et en CI).
 - Les tests de synthèse réelle demandent les voix dans `voices/` (ou `SRS_GATEWAY_VOICES_DIR`) ; sans elles, ils sont sautés.
-- Le test d'intégration lance un vrai serveur SRS 2.4.1.0 sur `127.0.0.1:5998` et vérifie qu'un pilote bleu entend la passerelle, qu'un pilote rouge ne l'entend pas (sécurité par coalition), et que deux messages ne se mêlent pas.
+- Le test d'intégration lance un vrai serveur SRS 2.4.1.0 sur `127.0.0.1:5998` et vérifie qu'un pilote bleu entend la passerelle, qu'un pilote rouge ne l'entend pas (sécurité par coalition), que deux fréquences parlent en même temps, et que deux canaux sur une même fréquence passent l'un après l'autre.
   Il est sauté sans `SRS_SERVER_EXE` :
 
   ```powershell
@@ -130,7 +140,7 @@ Rien n'est déployé par ce dépôt. Le déploiement est fait par la session ou 
 `Dockerfile` : base `python:3.12-slim`, `libopus0` et `ffmpeg` de Debian, versions figées, utilisateur sans droits.
 `docker-compose.yml` : exemple pour docker2.
 
-- Port HTTP interne `8080`, publié sur `127.0.0.1:8090` : seul le proxy HTTPS (Caddy) de docker2 doit l'atteindre, filtré sur l'adresse de la machine DCS (`docs/ETUDE.md` §8.2).
+- Port HTTP interne `8080` (`listen_port` ; le contrôle de santé de l'image suit ce réglage), publié sur `127.0.0.1:8090` : seul le proxy HTTPS (Caddy) de docker2 doit l'atteindre, filtré sur l'adresse de la machine DCS (`docs/ETUDE.md` §8.2).
 - Volume `/data` : voix (`/data/voices`) et cache (`/data/cache`).
 - `config.toml` monté en lecture seule sur `/config/config.toml` ; clé dans un fichier `.env` à côté du compose (hors git).
 - Bornes : 1 CPU, 1 Go de mémoire. Mesure locale : environ 460 Mo avec les deux voix chargées.
