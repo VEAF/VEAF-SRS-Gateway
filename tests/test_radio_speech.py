@@ -280,7 +280,33 @@ def test_time_of_day(text, said):
 
 
 def test_hyphen_between_letters_and_numbers():
-    assert say("Enfield 1-1, F-16, SA-6") == "Enfield unité unité, F unité six, S-A six"
+    assert say("Enfield 1-1, F-16, SA-6") == "Enfield unité unité, èf seize, S-A six"
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("Un A-10 repéré", "Un ah dix repéré"),
+        ("F-16", "èf seize"),
+        ("B-52", "bé cinquante-deux"),
+        ("MiG-29", "Mig vingt-neuf"),
+        ("Su-27", "Su vingt-sept"),
+        ("SA-6", "S-A six"),
+        ("AH-64", "A-H soixante-quatre"),
+        ("deux F-15 en CAP", "deux èf quinze en CAP"),
+        ("E-3, KC-135", "euh trois, K-C cent trente-cinq"),
+        ("Enfield 1-1", "Enfield unité unité"),  # un indicatif : nombre-tiret-nombre, inchangé
+        ("F16", "F unité six"),  # sans tiret : un code
+        ("porte-avions", "porte-avions"),
+        ("ABCD-12", "A-B-C-D unité deux"),  # 4 lettres : pas une désignation
+    ],
+)
+def test_aircraft_designation(text, said):
+    assert say(text) == said
+
+
+def test_letter_names_cover_the_alphabet():
+    assert len(radio_speech.LETTER_NAMES) == 26 and radio_speech.LETTER_NAMES["A"] == "ah"
 
 
 def test_hyphen_between_words_is_kept():

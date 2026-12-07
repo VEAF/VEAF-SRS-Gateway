@@ -19,6 +19,9 @@ https://www.sia.aviation-civile.gouv.fr/pub/media/reglementation/file/p/h/phrase
   long encore entre la latitude et la longitude (décision de David du 2026-12-07).
 - Un nombre suivi de « € », « $ » ou « % » (collé ou non) est une quantité, et le symbole se dit en
   mots : « 500€ » → « cinq cents euros », « 50 % » → « cinquante pour cent ».
+- Désignation d'avion ou de système (1 à 3 lettres, un tiret, un nombre) : les lettres, puis le nombre
+  en mots (décision de David du 2026-12-07) : « A-10 » → « ah dix », « F-16 » → « èf seize », « SA-6 » →
+  « S-A six ». Une lettre majuscule seule se dit par son nom.
 - Sigles (2 à 5 majuscules) : épelés (§1-C2, §1-D), sauf ceux de la liste des mots.
 
 La règle ne vaut que pour les voix françaises : elle produit des mots français.
@@ -31,7 +34,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-RULE_VERSION = 4
+RULE_VERSION = 5
 
 
 class Pause(StrEnum):
@@ -133,7 +136,22 @@ _SYMBOL_RE = re.compile(r"(?<![\w.,])(\d+)(?:[.,](\d+))?\s?([€$%])")
 # Symbole → (singulier, pluriel, sous-unité au pluriel)
 _CURRENCIES = {"€": ("euro", "euros", "centimes"), "$": ("dollar", "dollars", "cents")}
 _DECIMAL_RE = re.compile(r"(?<![\d.,])(\d+)[.,](\d+)(?![\d]|[.,]\d)")
-# Un entier, avec le tiret qui le colle à un mot : F-16, SA-6, Enfield 1-1 (le tiret disparaît).
+# Désignation d'avion ou de système : A-10, F-16, B-52, MiG-29, Su-27, SA-6. Une première majuscule, au plus
+# trois lettres, un tiret, un nombre ; pas un indicatif (« Enfield 1-1 » : un nombre avant le tiret).
+_DESIGNATION_RE = re.compile(r"(?<![\w-])([A-Z][A-Za-z]{0,2})-(\d+)(?!\d|[.,]\d)")
+# Nom d'une lettre majuscule dite seule. Seul, « a » est lu comme le verbe, « e » muet, « s » perdu :
+# « ah », « euh », « èss » (deuxième série d'écoute, 2026-12-07).
+LETTER_NAMES = dict(
+    zip(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        (
+            *("ah", "bé", "cé", "dé", "euh", "èf", "jé", "ache", "i", "ji", "ka", "èl", "èm"),
+            *("èn", "o", "pé", "ku", "èr", "èss", "té", "u", "vé", "double vé", "ixe", "i grec", "zèd"),
+        ),
+        strict=True,
+    )
+)
+# Un entier, avec le tiret qui le colle à un mot : Enfield 1-1, 1-ALPHA (le tiret disparaît).
 _INTEGER_RE = re.compile(r"(?:(?<=[^\W\d_])-)?(\d+)(?:-(?=\w))?")
 _WORD_BEFORE_RE = re.compile(r"([^\W\d_]+)\W*$")
 _WORD_AFTER_RE = re.compile(r"^[^\S\n]*([^\W\d_]+)")
@@ -279,6 +297,23 @@ def _time(m: re.Match) -> str:
     return f"{said} {cardinal(minutes, feminine=True)}" if minutes else said
 
 
+def designation(m: re.Match) -> str:
+    """« A-10 » → « ah dix », « F-16 » → « èf seize », « MiG-29 » → « Mig vingt-neuf ».
+
+    Une lettre seule se dit par son nom ; des majuscules (« SA ») restent un sigle, épelé ensuite ; un
+    nom en casse mêlée se lit comme un mot, en minuscules après la première lettre (« MiG » : Piper dit
+    « mi jé »).
+    """
+    letters, number = m.groups()
+    if len(letters) == 1:
+        said = LETTER_NAMES[letters]
+    elif letters.isupper():
+        said = letters
+    else:
+        said = letters[0] + letters[1:].lower()
+    return f"{said} {cardinal(int(number))}"
+
+
 def spell(sigle: str) -> str:
     """Sigle épelé pour Piper : « V-E-A-F ».
 
@@ -370,6 +405,7 @@ class RadioSpeech:
         text = _MINUS_RE.sub("moins ", text)
         text = _TIME_RE.sub(lambda m: f" {_time(m)} ", text)
         text = _SYMBOL_RE.sub(lambda m: f" {_symbol(m)} ", text)
+        text = _DESIGNATION_RE.sub(lambda m: f" {designation(m)} ", text)
         source = text  # le mot autour d'un nombre se lit dans le texte d'avant la substitution
         text = _DECIMAL_RE.sub(lambda m: f" {self._decimal(m, source)} ", source)
         source = text
@@ -416,7 +452,7 @@ class RadioSpeech:
         if glued_before.lower() in _FLIGHT_LEVEL or (not glued_before and before in _FLIGHT_LEVEL):
             return flight_level(number)
         if glued_before or hyphen or (number.startswith("0") and len(number) > 1):
-            return digits(number)  # code (F-16, 37T, Enfield 1-1) ou zéro de tête
+            return digits(number)  # code (F16, 37T, Enfield 1-1) ou zéro de tête
         if glued_after:
             unit = glued_after.lower()
             return (
