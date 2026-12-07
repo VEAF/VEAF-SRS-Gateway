@@ -30,6 +30,7 @@ Plus de shell dans la chaîne : pas besoin de les nettoyer pour le shell, mais l
 ## Bot → passerelle (HTTP)
 
 Authentification : en-tête `X-API-Key`. URL de base et clé dans la configuration du plugin (jamais dans le dépôt).
+Chaque client de l'API (le bot, le site) a sa propre clé : la passerelle sait ainsi qui envoie chaque message (voir « Clients et clés »).
 Le serveur SRS visé est désigné par son port (`srs_port`) ; la passerelle a la table port → hôte dans sa configuration.
 
 `POST /say` (JSON) :
@@ -101,6 +102,19 @@ Il remplace la dernière phrase sur la file de l'ajout (bis).
 ## Précisions de l'implémentation
 
 Cette partie ne change pas le contrat : elle dit comment la passerelle l'applique.
+
+### Clients et clés
+
+La configuration déclare les clients de l'API, chacun avec un nom et la variable d'environnement de sa clé (`[[clients]]`, `name`, `key_env` : voir le README).
+Une clé reçue est comparée en temps constant à toutes les clés déclarées, à chaque requête.
+La requête est attribuée au client dont elle porte la clé :
+
+- le nom du client apparaît dans la ligne « Émission » de chaque message de `/say` et `/play` : `Émission 0eaf07769a6e du client bot par « VEAF Missions 1 » sur …` ;
+- un refus est journalisé sans la clé reçue : `Refus 401 POST /say depuis 203.0.113.7 (via 172.18.0.5), client inconnu : clé fausse` (derrière le proxy : la dernière adresse de `X-Forwarded-For`, celle que le proxy a ajoutée, puis l'adresse du proxy entre parenthèses).
+
+Sans section `[[clients]]`, une seule clé est acceptée (`SRS_GATEWAY_API_KEY`), sous le nom `default`.
+Une clé fait au moins 16 caractères ; deux clients ne peuvent pas avoir la même clé (le service ne démarre pas).
+La réponse ne change pas : `401`, « clé absente ou fausse », quel que soit le client.
 
 ### Ordre des contrôles
 

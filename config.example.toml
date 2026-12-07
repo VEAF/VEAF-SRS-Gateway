@@ -1,12 +1,25 @@
 # Configuration de la passerelle SRS VEAF. Copier en config.toml (hors git) et adapter.
-# La clé d'API ne va pas ici : variable d'environnement SRS_GATEWAY_API_KEY, ou api_key_file.
+# Les clés d'API ne vont jamais ici : chacune est dans une variable d'environnement (fichier .env sur docker2).
 
 [gateway]
 listen_host = "0.0.0.0"
 listen_port = 8080
-# api_key_file = "/run/secrets/srs_gateway_api_key"   # si la clé n'est pas dans l'environnement
+# api_key_file = "/run/secrets/srs_gateway_api_key"   # clé unique hors environnement (sans [[clients]])
 log_level = "INFO"
 # default_channel = "missions"   # canal des requêtes sans champ `channel`
+
+# Clients de l'API : un bloc par appelant, chacun avec sa clé. Le nom apparaît dans les journaux
+# (« Émission … du client bot … »). key_env : la variable d'environnement qui porte la clé.
+# Sans bloc [[clients]] : une seule clé, SRS_GATEWAY_API_KEY (ou api_key_file), sous le nom « default ».
+# Avec des blocs : SRS_GATEWAY_API_KEY et api_key_file sont ignorés, sauf si un client nomme
+# SRS_GATEWAY_API_KEY dans key_env. Deux clients ne peuvent pas avoir la même clé.
+# [[clients]]
+# name = "bot"                      # plugin srsgateway de DCSServerBot, sur la machine DCS
+# key_env = "SRS_GATEWAY_KEY_BOT"
+
+# [[clients]]
+# name = "site"                     # backend de www.veaf.org
+# key_env = "SRS_GATEWAY_KEY_SITE"
 
 # Canaux : chacun ouvre `connections` connexions SRS sur chaque serveur, sous le nom `name`
 # (numéroté s'il y en a plusieurs : « VEAF Missions 1 », « VEAF Missions 2 »…).

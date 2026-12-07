@@ -126,7 +126,7 @@ async def test_refusal_is_logged_without_the_key(setup, caplog):
     assert r.status_code == 401
     refusals = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Refus 401")]
     assert refusals == [
-        "Refus 401 POST /say depuis 203.0.113.7, client inconnu : clé fausse",
+        "Refus 401 POST /say depuis 10.0.0.1 (via 127.0.0.1), client inconnu : clé fausse",
         "Refus 401 GET /health depuis 127.0.0.1, client inconnu : pas de clé",
     ]
     assert all(bad not in m for m in refusals)

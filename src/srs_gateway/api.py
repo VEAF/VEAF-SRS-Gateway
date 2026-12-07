@@ -84,9 +84,15 @@ _api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 
 def _caller(request: Request) -> str:
-    """Adresse de l'appelant pour les journaux : derrière nginx-proxy, celle qu'il transmet."""
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0]
-    return _clean(forwarded)[:64] or (request.client.host if request.client else "?")
+    """Adresse de l'appelant pour les journaux.
+
+    Derrière nginx-proxy, la dernière adresse de `X-Forwarded-For` : celle que le proxy a vue et ajoutée
+    lui-même. Les précédentes viennent de l'appelant, qui peut les inventer. L'adresse du pair (le proxy)
+    suit entre parenthèses.
+    """
+    peer = request.client.host if request.client else "?"
+    forwarded = _clean(request.headers.get("x-forwarded-for", "").split(",")[-1])[:64]
+    return f"{forwarded} (via {peer})" if forwarded else peer
 
 
 def check_key(request: Request, key: Annotated[str | None, Depends(_api_key_header)]) -> None:

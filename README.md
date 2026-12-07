@@ -25,7 +25,7 @@ Licence : GPL-3.0 (voir `LICENSE`).
 - Synthèse Piper sur un seul thread, cache disque des messages déjà dits (même texte, même voix).
 - Règle « parler radio » pour les voix françaises : sigles épelés, nombres, fréquences et coordonnées dits selon la phraséologie de la DGAC (« unité », « décimale »).
   Détail, sources et réglages (`[speech]`) : [docs/API.md](docs/API.md), « Parler radio ».
-- API HTTP : `POST /say`, `POST /play`, `GET /health`, avec une clé en en-tête `X-API-Key`.
+- API HTTP : `POST /say`, `POST /play`, `GET /health`, avec une clé en en-tête `X-API-Key` ; une clé par client (le bot, le site), dont le nom apparaît dans les journaux.
 
 ## Choix techniques
 
@@ -59,12 +59,31 @@ Les autres versions (onnxruntime 1.32.0 notamment) sont celles du jour ; leur d�
 Copier `config.example.toml` en `config.toml` (hors git) et l'adapter.
 Le fichier est cherché dans cet ordre : option `--config`, variable `SRS_GATEWAY_CONFIG`, `./config.toml`.
 
-La clé d'API n'est jamais dans le fichier ni dans le dépôt :
+Une clé d'API n'est jamais dans le fichier ni dans le dépôt.
+Chaque client de l'API a sa clé, dans une variable d'environnement que la configuration nomme :
+
+```toml
+[[clients]]
+name = "bot"                      # plugin srsgateway de DCSServerBot
+key_env = "SRS_GATEWAY_KEY_BOT"
+
+[[clients]]
+name = "site"                     # backend de www.veaf.org
+key_env = "SRS_GATEWAY_KEY_SITE"
+```
+
+Chaque requête est attribuée au client dont elle porte la clé : son nom apparaît dans la ligne « Émission … du client bot … » de chaque message, et au démarrage (« Clients de l'API : bot, site »).
+Un refus `401` est journalisé avec la méthode, le chemin et l'adresse de l'appelant (celle que le proxy a vue), jamais avec la clé reçue.
+Une variable absente, une clé trop courte ou deux clients avec la même clé arrêtent le démarrage.
+
+Sans bloc `[[clients]]`, la passerelle accepte une seule clé, sous le nom `default` :
 
 - variable d'environnement `SRS_GATEWAY_API_KEY` (prioritaire) ;
 - ou `api_key_file` dans `[gateway]` : un fichier qui ne contient que la clé.
 
-La clé fait au moins 16 caractères. Pour en générer une :
+Avec des blocs `[[clients]]`, ces deux réglages sont ignorés (un avertissement le dit au démarrage), sauf si un client nomme `SRS_GATEWAY_API_KEY` dans son `key_env`.
+
+Une clé fait au moins 16 caractères. Pour en générer une :
 
 ```powershell
 python -c "import secrets; print(secrets.token_urlsafe(32))"
@@ -144,7 +163,7 @@ Rien n'est déployé par ce dépôt. Le déploiement est fait par la session ou 
 
 - Port HTTP interne `8080` (`listen_port` ; le contrôle de santé de l'image suit ce réglage), publié sur `127.0.0.1:8090` pour un contrôle depuis docker2 lui-même.
 - Volume `/data` : voix (`/data/voices`) et cache (`/data/cache`).
-- `config.toml` monté en lecture seule sur `/config/config.toml` ; clé dans un fichier `.env` à côté du compose (hors git).
+- `config.toml` monté en lecture seule sur `/config/config.toml` ; clés dans un fichier `.env` à côté du compose (hors git), passé en entier au conteneur (`env_file`).
 - Bornes : 1 CPU, 1 Go de mémoire. Mesure locale : environ 460 Mo avec les deux voix chargées.
 
 ### Exposition HTTPS
@@ -192,5 +211,50 @@ Dans le dossier du compose sur docker2 :
    `docker compose run --rm srs-gateway python -m piper_tts.download_voices --download-dir /data/voices en_GB-cori-medium fr_FR-siwis-medium`.
 4. Démarrer : `docker compose up -d`, puis contrôler `GET /health` avec la clé.
 5. Premier essai réel sur la fréquence de test 108.0 d'un serveur (écho à l'émetteur seul, personne d'autre n'entend).
+
+### Passage aux clés par client
+
+Avant : une seule clé, `SRS_GATEWAY_API_KEY` dans `.env`, partagée par le bot et le site.
+Après : le bot et le site ont chacun leur clé ; l'ancienne disparaît.
+L'ancienne clé reste acceptée pendant le passage, sous le nom `ancienne` : aucun client n'est coupé, et les journaux disent qui l'utilise encore.
+
+Sur docker2, dans le dossier du compose :
+
+1. Mettre à jour `docker-compose.yml` avec la version du dépôt : elle passe tout `.env` au conteneur (`env_file`). L'ancienne ne passait que `SRS_GATEWAY_API_KEY`.
+2. Générer deux clés, une pour le bot et une pour le site (commande plus haut, une fois par clé).
+3. Les ajouter à `.env`, à côté de `SRS_GATEWAY_API_KEY`, qui ne change pas :
+
+   ```sh
+   SRS_GATEWAY_KEY_BOT=<clé du bot>
+   SRS_GATEWAY_KEY_SITE=<clé du site>
+   ```
+
+4. Ajouter à `config.toml` :
+
+   ```toml
+   [[clients]]
+   name = "bot"
+   key_env = "SRS_GATEWAY_KEY_BOT"
+
+   [[clients]]
+   name = "site"
+   key_env = "SRS_GATEWAY_KEY_SITE"
+
+   [[clients]]                       # à retirer à l'étape 9
+   name = "ancienne"
+   key_env = "SRS_GATEWAY_API_KEY"
+   ```
+
+5. Reconstruire et relancer : `docker compose build`, puis `docker compose up -d`.
+6. Contrôler le démarrage : `docker compose logs srs-gateway | grep "Clients de l'API"` doit afficher `bot, site, ancienne`.
+7. Donner sa clé à chaque client :
+   - machine DCS : la clé du bot dans la configuration du plugin `srsgateway` de DCSServerBot, puis relancer le plugin ;
+   - site : la clé du site dans la variable `SRS_GATEWAY_KEY` du backend de www.veaf.org, puis le relancer.
+8. Faire parler chaque client une fois, puis lire le journal : `docker compose logs srs-gateway | grep Émission`.
+   Chaque ligne doit dire `du client bot` ou `du client site`, aucune `du client ancienne`.
+9. Retirer le bloc `ancienne` de `config.toml` et la ligne `SRS_GATEWAY_API_KEY` de `.env`, puis `docker compose up -d`.
+   Le journal de démarrage doit afficher `Clients de l'API : bot, site`.
+
+Retour arrière : retirer les blocs `[[clients]]` de `config.toml` et garder `SRS_GATEWAY_API_KEY` dans `.env` ; la passerelle revient à la clé unique (`default`).
 
 Le dossier `spikes/` contient les scripts de preuve de concept jetables de l'étude.

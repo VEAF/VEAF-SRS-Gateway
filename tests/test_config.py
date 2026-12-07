@@ -191,7 +191,7 @@ def test_example_config_commented_channels_are_valid(tmp_path, monkeypatch):
     lines = []
     for line in text.splitlines():
         stripped = line.removeprefix("# ")
-        if stripped.startswith(("[[channels]]", "id = ", "name = ", "connections = ")):
+        if stripped.startswith(("[[channels]]", "id = ", 'name = "VEAF', "connections = ")):
             line = stripped
         lines.append(line)
     s = load_settings(write(tmp_path, "\n".join(lines)))
@@ -207,3 +207,19 @@ def test_channels(tmp_path, monkeypatch):
     s = load_settings(write(tmp_path, text))
     assert [(c.id, c.connections) for c in s.channels] == [("missions", 3), ("atc", 8)]
     assert s.default_channel == "missions"
+
+
+def test_example_config_commented_clients_are_valid(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setenv("SRS_GATEWAY_KEY_BOT", "cle-du-bot-0123456789")
+    monkeypatch.setenv("SRS_GATEWAY_KEY_SITE", "cle-du-site-0123456789")
+    text = (Path(__file__).parent.parent / "config.example.toml").read_text(encoding="utf-8")
+    lines = []
+    for line in text.splitlines():
+        stripped = line.removeprefix("# ")
+        if stripped.startswith(("[[clients]]", "name = ", "key_env = ")) and "VEAF" not in stripped:
+            line = stripped
+        lines.append(line)
+    s = load_settings(write(tmp_path, "\n".join(lines)))
+    assert [c.name for c in s.clients] == ["bot", "site"]
