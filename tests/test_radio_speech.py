@@ -637,6 +637,7 @@ def test_caller_cannot_inject_phonemes():
         ("1.000 €", "mille euros"),  # trois chiffres après le point : des milliers
         ("10,000 $", "dix mille dollars"),
         ("0,01 €", "un centime"),
+        ("0,005 €", "zéro virgule zéro zéro cinq euro"),  # pas des milliers derrière un zéro
         ("0,01 $", "un cent"),
         ("1,2345 €", "un virgule deux mille trois cent quarante-cinq euro"),
     ],

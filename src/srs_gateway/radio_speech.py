@@ -325,14 +325,15 @@ def _symbol(whole: str, fraction: str | None, symbol: str) -> str:
     « 500€ » → « cinq cents euros », « 1 € » → « un euro », « 12,50 € » → « douze euros cinquante »,
     « 0,50 € » → « cinquante centimes », « 2,5 % » → « deux virgule cinq pour cent ».
     Devant « € » ou « $ », trois chiffres après un point ou une virgule sont des milliers : « 1.000 € »
-    → « mille euros » (un montant n'a jamais trois décimales).
+    → « mille euros » (un montant n'a jamais trois décimales). Sauf derrière un zéro : « 0,005 € » →
+    « zéro virgule zéro zéro cinq euro »).
     """
     whole = _THOUSANDS_SEP_RE.sub("", whole)
     if symbol == "%":
         said = _quantity_decimal(whole, fraction) if fraction else cardinal(int(whole))
         return f"{said} pour cent"
     singular, plural, cent, cents_plural = _CURRENCIES[symbol]
-    if fraction and len(fraction) == 3:
+    if fraction and len(fraction) == 3 and int(whole):
         whole, fraction = whole + fraction, None
     n = int(whole)
     if fraction and len(fraction) > 2:
