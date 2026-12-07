@@ -159,7 +159,7 @@ Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), 
 | `-15°C`, `180°`, `vent 180 degrés` | « moins unité cinq degrés », « unité huit zéro degrés » : un nombre de degrés est un numéro | manuel §1-E |
 | `F-16`, `F16`, `Enfield 1-1`, `Enfield 11` | « F unité six », « Enfield unité unité » : un code ou un indicatif | règle des nombres |
 | `3 bandits`, `1 cible` | « trois bandits », « une cible » : suivi d'un mot, on compte quelque chose | règle des nombres |
-| `VEAF`, `VHF` | épelés : « V, E, A, F » | manuel §1-C2 et §1-D |
+| `VHF`, `UHF` | épelés, lettres reliées par des tirets : `V-H-F` | manuel §1-C2 et §1-D |
 | `SEAD`, `NOTAM`, `OK`, `AWACS` | comme un mot | liste `speech.words` |
 | `JTAC` | « jitac » (sinon Piper dit « jeutac ») | lexique par défaut, choisi à l'oreille par David |
 
@@ -174,14 +174,14 @@ Ce que le manuel ne tranche pas, décidé ici :
 - **Le point et la virgule sont tous deux des séparateurs décimaux** : `118.1` et `118,1` se disent pareil. Ne pas écrire de séparateur de milliers (`3,500` se dirait « trois décimale cinq »).
 - **« Est » s'écrit « Èst » pour Piper** : écrit « Est », la voix le prononce comme le verbe (« è »).
 
-Graphie d'un sigle épelé, mesurée le 2026-12-07 avec `fr_FR-siwis-medium` : **lettres séparées par des points, sans point final** (`V.E.A.F`).
+Graphie d'un sigle épelé, choisie à l'oreille par David le 2026-12-07 avec `fr_FR-siwis-medium` : **lettres reliées par des tirets** (`U-H-F`). Les autres graphies essayées, dans des phrases, ont été rejetées : points, noms de lettres (« vé-e-a-èf »), lettres synthétisées une par une puis recollées.
 
 | Graphie | Ce que fait Piper |
 |---|---|
 | `VEAF` | « vif » : lu comme un mot anglais ; `UHF` donne « uf » |
 | `V E A F` | une lettre par mot : pause anormale entre les lettres (« VH … F ») |
-| `V-E-A-F` | un seul mot, mais `I-L-S` devient « yèlès » et `J-T-A-C` « jitacé » |
-| `V.E.A.F` | un seul mot, une lettre par syllabe : c'est ainsi qu'espeak épelle de lui-même `VHF`. Reste : une voyelle suivie d'une lettre qui commence par une voyelle se lie (`I.L.S` → « yèlès », `A.T.I.S` → « a-té-yès ») |
+| `V-E-A-F` | **retenue** : `UHF` et `VHF` sont parfaits. Limites connues : une voyelle suivie d'une lettre qui commence par une voyelle se lie (`I-L-S` → « yèlès ») ; `VEAF` sonne « vaf », d'où le conseil d'éviter ce sigle dans les messages pour le moment ; `JTAC` passe par le lexique (« jitac ») |
+| `V.E.A.F` | rejetée à l'écoute : « vaf », « vachef » |
 
 Une coordonnée se dit lentement, pour laisser au pilote le temps de noter (décision de David du 2026-12-07).
 La passerelle synthétise chaque symbole à part, retire le silence que Piper met autour, et recolle les morceaux avec un silence :

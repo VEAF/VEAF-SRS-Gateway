@@ -201,13 +201,13 @@ def _coordinate(m: re.Match, offset: int = 0) -> str:
 
 
 def spell(sigle: str) -> str:
-    """Sigle épelé pour Piper : « V.E.A.F ».
+    """Sigle épelé pour Piper : « V-E-A-F ».
 
-    Graphie mesurée le 2026-12-07 avec fr_FR-siwis-medium (`docs/API.md`, « Parler radio ») : avec des
-    points, espeak dit les lettres en un seul mot, comme il épelle de lui-même « VHF ». Avec des espaces,
-    chaque lettre devient un mot et la voix marque des pauses (« VH … F »).
+    Graphie choisie à l'oreille par David le 2026-12-07 avec fr_FR-siwis-medium (`docs/API.md`, « Parler
+    radio ») : avec des tirets, « UHF » et « VHF » sont parfaits. Les points (« V.E.A.F ») et les noms de
+    lettres ont été rejetés ; avec des espaces, la voix marque des pauses (« VH … F »).
     """
-    return ".".join(sigle)
+    return "-".join(sigle)
 
 
 @dataclass(frozen=True)

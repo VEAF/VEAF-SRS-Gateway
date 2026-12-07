@@ -75,8 +75,8 @@ def test_flight_level(number, said):
         ("Cap 180", "Cap unité huit zéro"),
         ("piste 05", "piste zéro cinq"),
         ("piste 31", "piste trois unité"),
-        ("QNH 1022", "Q.N.H unité zéro deux deux"),
-        ("QNH 1000", "Q.N.H unité zéro zéro zéro"),
+        ("QNH 1022", "Q-N-H unité zéro deux deux"),
+        ("QNH 1000", "Q-N-H unité zéro zéro zéro"),
         ("transpondeur 2400", "transpondeur deux quatre zéro zéro"),
         ("transpondeur 2000", "transpondeur deux zéro zéro zéro"),
         ("squawk 7700", "squawk sept sept zéro zéro"),
@@ -99,8 +99,8 @@ def test_numbers_said_digit_by_digit(text, said):
     [  # manuel §1-E : niveau
         ("niveau 100", "niveau cent"),
         ("niveau 180", "niveau unité huit zéro"),
-        ("FL350", "F.L trois cinq zéro"),
-        ("FL 100", "F.L cent"),
+        ("FL350", "F-L trois cinq zéro"),
+        ("FL 100", "F-L cent"),
     ],
 )
 def test_flight_levels_in_context(text, said):
@@ -227,7 +227,7 @@ def test_letters_stuck_to_numbers(text, said):
 
 
 def test_hyphen_between_letters_and_numbers():
-    assert say("Enfield 1-1, F-16, SA-6") == "Enfield unité unité, F unité six, S.A six"
+    assert say("Enfield 1-1, F-16, SA-6") == "Enfield unité unité, F unité six, S-A six"
 
 
 def test_hyphen_between_words_is_kept():
@@ -237,11 +237,11 @@ def test_hyphen_between_words_is_kept():
 @pytest.mark.parametrize(
     ("text", "said"),
     [
-        ("VEAF", "V.E.A.F"),
-        ("Ici VEAF Missions", "Ici V.E.A.F Missions"),
-        ("en VHF ou en UHF.", "en V.H.F ou en U.H.F."),
-        ("FM", "F.M"),
-        ("QNH", "Q.N.H"),
+        ("VEAF", "V-E-A-F"),
+        ("Ici VEAF Missions", "Ici V-E-A-F Missions"),
+        ("en VHF ou en UHF.", "en V-H-F ou en U-H-F."),
+        ("FM", "F-M"),
+        ("QNH", "Q-N-H"),
     ],
 )
 def test_sigles_are_spelled(text, said):
@@ -249,7 +249,7 @@ def test_sigles_are_spelled(text, said):
 
 
 def test_spell_graphie():
-    assert spell("ILS") == "I.L.S"
+    assert spell("ILS") == "I-L-S"
 
 
 @pytest.mark.parametrize("word", ["SEAD", "NOTAM", "OK", "AWACS"])
@@ -273,12 +273,12 @@ def test_not_sigles(text):
 
 def test_word_list_is_configurable():
     custom = RadioSpeech.create(words=["SAM"])
-    assert custom.apply("SAM et SEAD", FR) == "SAM et S.E.A.D"
+    assert custom.apply("SAM et SEAD", FR) == "SAM et S-E-A-D"
 
 
 def test_lexicon_replaces_whole_words_before_the_rule():
     custom = RadioSpeech.create(lexicon={"JTAC": "djé-tac", "Ops": "opérations"})
-    assert custom.apply("JTAC, Ops, JTACS, Opsx", FR) == "djé-tac, opérations, J.T.A.C.S, Opsx"
+    assert custom.apply("JTAC, Ops, JTACS, Opsx", FR) == "djé-tac, opérations, J-T-A-C-S, Opsx"
 
 
 def test_lexicon_output_goes_through_the_rule():
@@ -297,7 +297,7 @@ def test_english_voice_is_untouched():
 
 def test_full_message():
     assert say("Ici VEAF Missions, contactez le JTAC en VHF sur 133.375, cible N30°33.345 E032°45.444.") == (
-        "Ici V.E.A.F Missions, contactez le jitac en V.H.F sur unité trois trois décimale trois sept cinq, "
+        "Ici V-E-A-F Missions, contactez le jitac en V-H-F sur unité trois trois décimale trois sept cinq, "
         "cible Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, "
         "Èst zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre."
     )
@@ -337,7 +337,7 @@ def test_segments_no_pause_at_ends_and_trailing_punctuation_dropped():
 
 
 def test_text_without_coordinate_is_one_segment():
-    assert rule.segments("Ici VEAF sur 251.000", FR) == ["Ici V.E.A.F sur deux cinq unité décimale zéro"]
+    assert rule.segments("Ici VEAF sur 251.000", FR) == ["Ici V-E-A-F sur deux cinq unité décimale zéro"]
 
 
 def test_english_voice_is_one_untouched_segment():
