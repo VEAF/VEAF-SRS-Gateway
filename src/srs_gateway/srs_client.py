@@ -108,7 +108,8 @@ class SrsConnection:
                 await self._task
             self._task = None
 
-    async def wait_connected(self, timeout: float) -> None:
+    async def wait_connected(self, limit_s: float) -> None:
+        timeout = limit_s
         deadline = time.monotonic() + timeout
         while not self.connected:
             if time.monotonic() > deadline:
@@ -150,7 +151,8 @@ class SrsConnection:
     async def _session(self) -> None:
         t = self.timing
         reader, self._writer = await asyncio.wait_for(
-            asyncio.open_connection(self.host, self.port, limit=8 * 1024 * 1024), t.connect_timeout_s)
+            asyncio.open_connection(self.host, self.port, limit=8 * 1024 * 1024), t.connect_timeout_s
+        )
         self._state = self._idle_state()
         await self._send(MsgType.SYNC, self._state)
         # Attendre la réponse SYNC du serveur avant la mise en route UDP.
@@ -167,7 +169,8 @@ class SrsConnection:
         self._tcp_ok = True
         loop = asyncio.get_running_loop()
         self._transport, _ = await loop.create_datagram_endpoint(
-            lambda: _UdpProtocol(self), remote_addr=(self.host, self.port))
+            lambda: _UdpProtocol(self), remote_addr=(self.host, self.port)
+        )
         tasks = [
             asyncio.create_task(self._read_loop(reader)),
             asyncio.create_task(self._tcp_keepalive()),
@@ -214,8 +217,14 @@ class SrsConnection:
             else:
                 await self._send(MsgType.PING)
 
-    async def set_state(self, name: str, coalition: int, freq_hz: float | None = None,
-                        modulation: Modulation = Modulation.AM, position: Position | None = None) -> None:
+    async def set_state(
+        self,
+        name: str,
+        coalition: int,
+        freq_hz: float | None = None,
+        modulation: Modulation = Modulation.AM,
+        position: Position | None = None,
+    ) -> None:
         """Annonce nom, coalition, position et radio : les pilotes voient l'émetteur sous ce nom."""
         self._state = client_state(self.guid, name, coalition, freq_hz, modulation, position)
         await self._send(MsgType.RADIO_UPDATE, self._state)
@@ -249,8 +258,11 @@ class SrsConnection:
                 lost_since = None
                 await asyncio.sleep(t.udp_ping_interval_s)
                 if time.monotonic() - self._last_udp_rx > t.udp_timeout_s:
-                    log.warning("[%s] plus de réponse UDP depuis %.0f s : nouvelle mise en route",
-                                self.label, t.udp_timeout_s)
+                    log.warning(
+                        "[%s] plus de réponse UDP depuis %.0f s : nouvelle mise en route",
+                        self.label,
+                        t.udp_timeout_s,
+                    )
                     self._udp_ready.clear()
             else:
                 if lost_since is None:

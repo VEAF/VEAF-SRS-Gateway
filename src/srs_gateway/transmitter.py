@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
-import uuid
 import logging
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
@@ -113,12 +113,19 @@ class Transmitter:
             raise NotConnected(f"{self.conn.label} : pas connecté")
         freqs_hz = [mhz_to_hz(f) for f in message.frequencies_mhz]
         mods = [int(m) for m in message.modulations]
-        await self.conn.set_state(message.name, message.coalition, freqs_hz[0], message.modulations[0],
-                                  message.position)
+        await self.conn.set_state(
+            message.name, message.coalition, freqs_hz[0], message.modulations[0], message.position
+        )
         await asyncio.sleep(self.settle_s)
-        log.info("Émission %s sur %s (%s) : %d trames, %.1f s, « %s »", message.id, self.conn.label,
-                 ", ".join(f"{f:g}" for f in message.frequencies_mhz), len(frames),
-                 len(frames) * FRAME_MS / 1000, message.label)
+        log.info(
+            "Émission %s sur %s (%s) : %d trames, %.1f s, « %s »",
+            message.id,
+            self.conn.label,
+            ", ".join(f"{f:g}" for f in message.frequencies_mhz),
+            len(frames),
+            len(frames) * FRAME_MS / 1000,
+            message.label,
+        )
         loop = asyncio.get_running_loop()
         start = loop.time()
         period = FRAME_MS / 1000

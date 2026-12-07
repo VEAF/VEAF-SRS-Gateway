@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -46,7 +47,10 @@ def _load_piper_voice(model: Path, threads: int):
 
 
 class PcmCache:
-    """Cache disque du PCM 16 kHz déjà synthétisé, clé = (voix, texte). Taille bornée, les plus anciens partent."""
+    """Cache disque du PCM 16 kHz déjà synthétisé, clé = (voix, texte).
+
+    Taille bornée : au-delà, les fichiers les moins récemment utilisés partent.
+    """
 
     def __init__(self, directory: Path, max_bytes: int):
         self.directory = directory
@@ -67,10 +71,8 @@ class PcmCache:
             data = path.read_bytes()
         except FileNotFoundError:
             return None
-        try:
+        with contextlib.suppress(OSError):
             os.utime(path)  # dernier usage : décide de l'ordre d'éviction
-        except OSError:
-            pass
         return np.frombuffer(data[: len(data) // 2 * 2], dtype="<i2").astype(np.int16)
 
     def put(self, key: str, pcm: np.ndarray) -> None:
@@ -102,15 +104,18 @@ class PcmCache:
 class TtsEngine:
     """Synthèse Piper dans un unique thread de travail : un seul message synthétisé à la fois."""
 
-    def __init__(self, voices_dir: Path, allowed: list[str], default_voice: str, threads: int,
-                 cache: PcmCache | None):
+    def __init__(
+        self, voices_dir: Path, allowed: list[str], default_voice: str, threads: int, cache: PcmCache | None
+    ):
         self.voices_dir = voices_dir
         self.default_voice = default_voice
         self.threads = threads
         self.cache = cache
         self._voices: dict = {}
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="piper")
-        self.available = [v for v in allowed if self._model(v).is_file() and Path(f"{self._model(v)}.json").is_file()]
+        self.available = [
+            v for v in allowed if self._model(v).is_file() and Path(f"{self._model(v)}.json").is_file()
+        ]
         missing = sorted(set(allowed) - set(self.available))
         if missing:
             log.warning("Voix autorisées mais absentes de %s : %s", voices_dir, ", ".join(missing))

@@ -72,6 +72,7 @@ def mhz_to_hz(mhz: float) -> float:
 
 # --------------------------------------------------------------------------- TCP
 
+
 @dataclass(frozen=True)
 class Position:
     lat: float = 0.0
@@ -81,14 +82,32 @@ class Position:
 
 def _radio(freq_hz: float | None, modulation: Modulation = Modulation.AM) -> dict:
     if freq_hz is None:
-        return {"enc": False, "encKey": 0, "freq": 1.0, "modulation": int(Modulation.DISABLED),
-                "secFreq": 1.0, "retransmit": False}
-    return {"enc": False, "encKey": 0, "freq": freq_hz, "modulation": int(modulation),
-            "secFreq": 1.0, "retransmit": False}
+        return {
+            "enc": False,
+            "encKey": 0,
+            "freq": 1.0,
+            "modulation": int(Modulation.DISABLED),
+            "secFreq": 1.0,
+            "retransmit": False,
+        }
+    return {
+        "enc": False,
+        "encKey": 0,
+        "freq": freq_hz,
+        "modulation": int(modulation),
+        "secFreq": 1.0,
+        "retransmit": False,
+    }
 
 
-def client_state(guid: str, name: str, coalition: int, freq_hz: float | None = None,
-                 modulation: Modulation = Modulation.AM, position: Position | None = None) -> dict:
+def client_state(
+    guid: str,
+    name: str,
+    coalition: int,
+    freq_hz: float | None = None,
+    modulation: Modulation = Modulation.AM,
+    position: Position | None = None,
+) -> dict:
     """État `SRClientBase` d'un client externe, comme l'exe ExternalAudio le construit.
 
     La radio 1 est réglée sur la fréquence d'émission (ExternalAudio fait de même avec la première
@@ -107,8 +126,12 @@ def client_state(guid: str, name: str, coalition: int, freq_hz: float | None = N
         "AllowRecord": False,
         "Seat": 0,
         "LatLngPosition": {"lat": pos.lat, "lng": pos.lon, "alt": pos.alt},
-        "RadioInfo": {"radios": radios, "unit": "EXTERNAL", "unitId": UNIT_ID,
-                      "ambient": {"vol": 1.0, "abType": ""}},
+        "RadioInfo": {
+            "radios": radios,
+            "unit": "EXTERNAL",
+            "unitId": UNIT_ID,
+            "ambient": {"vol": 1.0, "abType": ""},
+        },
     }
 
 
@@ -156,11 +179,15 @@ class VoicePacket:
             raise ProtocolError("fréquences, modulations et chiffrements doivent avoir la même longueur")
         if len(self.origin_guid) != GUID_LEN or len(self.sender_guid) != GUID_LEN:
             raise ProtocolError("un GUID SRS fait 22 caractères")
-        freq_part = b"".join(_FREQ.pack(f, m, e)
-                             for f, m, e in zip(self.frequencies, self.modulations, self.encryptions,
-                                                strict=True))
-        fixed = (_FIXED.pack(self.unit_id, self.packet_number, self.retransmit)
-                 + self.origin_guid.encode("ascii") + self.sender_guid.encode("ascii"))
+        freq_part = b"".join(
+            _FREQ.pack(f, m, e)
+            for f, m, e in zip(self.frequencies, self.modulations, self.encryptions, strict=True)
+        )
+        fixed = (
+            _FIXED.pack(self.unit_id, self.packet_number, self.retransmit)
+            + self.origin_guid.encode("ascii")
+            + self.sender_guid.encode("ascii")
+        )
         total = _HEADER.size + len(self.audio) + len(freq_part) + len(fixed)
         if total > 0xFFFF:
             raise ProtocolError("paquet voix trop long")
@@ -171,10 +198,14 @@ class VoicePacket:
         if len(raw) < _HEADER.size + _FIXED_LEN:
             raise ProtocolError("paquet voix trop court")
         total, audio_len, freq_len = _HEADER.unpack_from(raw, 0)
-        if total != len(raw) or freq_len % _FREQ.size or _HEADER.size + audio_len + freq_len + _FIXED_LEN != total:
+        if (
+            total != len(raw)
+            or freq_len % _FREQ.size
+            or _HEADER.size + audio_len + freq_len + _FIXED_LEN != total
+        ):
             raise ProtocolError("longueurs du paquet voix incohérentes")
         off = _HEADER.size
-        audio = raw[off:off + audio_len]
+        audio = raw[off : off + audio_len]
         off += audio_len
         freqs, mods, encs = [], [], []
         for _ in range(freq_len // _FREQ.size):
@@ -188,8 +219,8 @@ class VoicePacket:
         unit_id, number, retransmit = _FIXED.unpack_from(raw, off)
         off += _FIXED.size
         try:
-            origin = raw[off:off + GUID_LEN].decode("ascii")
-            sender = raw[off + GUID_LEN:off + 2 * GUID_LEN].decode("ascii")
+            origin = raw[off : off + GUID_LEN].decode("ascii")
+            sender = raw[off + GUID_LEN : off + 2 * GUID_LEN].decode("ascii")
         except UnicodeDecodeError as e:
             raise ProtocolError("GUID non ASCII") from e
         return cls(audio, tuple(freqs), tuple(mods), tuple(encs), unit_id, number, retransmit, origin, sender)

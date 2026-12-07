@@ -35,8 +35,14 @@ class ServerLink:
 
 
 class Gateway:
-    def __init__(self, settings: Settings, tts: Speaker, opus_lib: ctypes.CDLL,
-                 timing: Timing | None = None, settle_s: float = 0.3):
+    def __init__(
+        self,
+        settings: Settings,
+        tts: Speaker,
+        opus_lib: ctypes.CDLL,
+        timing: Timing | None = None,
+        settle_s: float = 0.3,
+    ):
         self.settings = settings
         self.tts = tts
         self.links: dict[int, ServerLink] = {}

@@ -55,7 +55,8 @@ def resample(pcm: np.ndarray, src_rate: int, dst_rate: int = SAMPLE_RATE) -> np.
     table, half = _polyphase_filter(up, down)
     taps = table.shape[1]
     n_out = math.ceil(len(x) * up / down)
-    # y[m] = somme_k h[p + k*up] * x[base - k], avec p = (m*down + half) % up et base = (m*down + half - p) / up
+    # y[m] = somme_k h[p + k*up] * x[base - k],
+    # avec p = (m*down + half) % up et base = (m*down + half - p) / up
     xpad = np.concatenate([np.zeros(taps), x, np.zeros(taps)])
     out = np.empty(n_out, dtype=np.float64)
     k = np.arange(taps)
@@ -66,11 +67,12 @@ def resample(pcm: np.ndarray, src_rate: int, dst_rate: int = SAMPLE_RATE) -> np.
         base = (pos - p) // up
         idx = (base[:, None] - k[None, :]) + taps  # décalage du remplissage à gauche
         idx = np.clip(idx, 0, len(xpad) - 1)  # au-delà du remplissage : des zéros de toute façon
-        out[start:start + len(m)] = np.einsum("ij,ij->i", table[p], xpad[idx])
+        out[start : start + len(m)] = np.einsum("ij,ij->i", table[p], xpad[idx])
     return np.clip(np.round(out), -32768, 32767).astype(np.int16)
 
 
 # --------------------------------------------------------------------------- Décodage de fichiers
+
 
 def sniff_format(data: bytes) -> str:
     """`mp3` ou `ogg` d'après les premiers octets ; tout le reste est refusé."""
@@ -92,10 +94,28 @@ async def decode_file(data: bytes, max_seconds: float, timeout_s: float = 30.0) 
     if exe is None:
         raise RuntimeError("ffmpeg introuvable : l'installer (paquet Debian ffmpeg)")
     proc = await asyncio.create_subprocess_exec(
-        exe, "-nostdin", "-hide_banner", "-loglevel", "error",
-        "-f", fmt, "-i", "pipe:0",
-        "-t", f"{max_seconds:.3f}", "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "pipe:1",
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        exe,
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        fmt,
+        "-i",
+        "pipe:0",
+        "-t",
+        f"{max_seconds:.3f}",
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(SAMPLE_RATE),
+        "-f",
+        "s16le",
+        "pipe:1",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
     )
     try:
         out, err = await asyncio.wait_for(proc.communicate(data), timeout_s)

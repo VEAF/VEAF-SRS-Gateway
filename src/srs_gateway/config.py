@@ -119,11 +119,18 @@ def load_settings(path: Path | None = None) -> Settings:
         allowed.insert(0, default_voice)
 
     limits = Limits(
-        max_text_chars=_positive_int(limits_raw.get("max_text_chars", Limits.max_text_chars), "max_text_chars"),
-        max_file_bytes=_positive_int(limits_raw.get("max_file_bytes", Limits.max_file_bytes), "max_file_bytes"),
-        max_frequencies=_positive_int(limits_raw.get("max_frequencies", Limits.max_frequencies),
-                                      "max_frequencies"),
-        max_name_chars=_positive_int(limits_raw.get("max_name_chars", Limits.max_name_chars), "max_name_chars"),
+        max_text_chars=_positive_int(
+            limits_raw.get("max_text_chars", Limits.max_text_chars), "max_text_chars"
+        ),
+        max_file_bytes=_positive_int(
+            limits_raw.get("max_file_bytes", Limits.max_file_bytes), "max_file_bytes"
+        ),
+        max_frequencies=_positive_int(
+            limits_raw.get("max_frequencies", Limits.max_frequencies), "max_frequencies"
+        ),
+        max_name_chars=_positive_int(
+            limits_raw.get("max_name_chars", Limits.max_name_chars), "max_name_chars"
+        ),
         max_audio_seconds=float(limits_raw.get("max_audio_seconds", Limits.max_audio_seconds)),
     )
 

@@ -31,19 +31,35 @@ def load_library(path: str | None = None) -> ctypes.CDLL:
     except OSError as e:
         raise OpusError(f"libopus introuvable ({path}) : installer libopus0 ou régler opus.library") from e
     lib.opus_encoder_create.restype = ctypes.c_void_p
-    lib.opus_encoder_create.argtypes = [ctypes.c_int32, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+    lib.opus_encoder_create.argtypes = [
+        ctypes.c_int32,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int),
+    ]
     lib.opus_encoder_destroy.restype = None
     lib.opus_encoder_destroy.argtypes = [ctypes.c_void_p]
     lib.opus_encode.restype = ctypes.c_int32
-    lib.opus_encode.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int16), ctypes.c_int,
-                                ctypes.c_char_p, ctypes.c_int32]
+    lib.opus_encode.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_int16),
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_int32,
+    ]
     lib.opus_decoder_create.restype = ctypes.c_void_p
     lib.opus_decoder_create.argtypes = [ctypes.c_int32, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
     lib.opus_decoder_destroy.restype = None
     lib.opus_decoder_destroy.argtypes = [ctypes.c_void_p]
     lib.opus_decode.restype = ctypes.c_int
-    lib.opus_decode.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int32,
-                                ctypes.POINTER(ctypes.c_int16), ctypes.c_int, ctypes.c_int]
+    lib.opus_decode.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_int16),
+        ctypes.c_int,
+        ctypes.c_int,
+    ]
     return lib
 
 
@@ -62,8 +78,13 @@ class Encoder:
         if frame.shape != (FRAME_SAMPLES,):
             raise ValueError(f"une trame fait {FRAME_SAMPLES} échantillons")
         pcm = np.ascontiguousarray(frame, dtype=np.int16)
-        n = self._lib.opus_encode(self._handle, pcm.ctypes.data_as(ctypes.POINTER(ctypes.c_int16)),
-                                  FRAME_SAMPLES, self._out, _MAX_PACKET)
+        n = self._lib.opus_encode(
+            self._handle,
+            pcm.ctypes.data_as(ctypes.POINTER(ctypes.c_int16)),
+            FRAME_SAMPLES,
+            self._out,
+            _MAX_PACKET,
+        )
         if n <= 0:
             raise OpusError(f"opus_encode : erreur {n}")
         return self._out.raw[:n]
@@ -89,8 +110,9 @@ class Decoder:
 
     def decode(self, data: bytes) -> np.ndarray:
         pcm = np.zeros(SAMPLE_RATE * 120 // 1000, dtype=np.int16)  # 120 ms, la plus longue trame Opus
-        n = self._lib.opus_decode(self._handle, data, len(data),
-                                  pcm.ctypes.data_as(ctypes.POINTER(ctypes.c_int16)), len(pcm), 0)
+        n = self._lib.opus_decode(
+            self._handle, data, len(data), pcm.ctypes.data_as(ctypes.POINTER(ctypes.c_int16)), len(pcm), 0
+        )
         if n <= 0:
             raise OpusError(f"opus_decode : erreur {n}")
         return pcm[:n].copy()
@@ -111,6 +133,6 @@ def encode_pcm(lib: ctypes.CDLL, pcm: np.ndarray) -> list[bytes]:
         pcm = np.concatenate([pcm, np.zeros(pad, dtype=np.int16)])
     enc = Encoder(lib)
     try:
-        return [enc.encode(pcm[i:i + FRAME_SAMPLES]) for i in range(0, len(pcm), FRAME_SAMPLES)]
+        return [enc.encode(pcm[i : i + FRAME_SAMPLES]) for i in range(0, len(pcm), FRAME_SAMPLES)]
     finally:
         enc.close()

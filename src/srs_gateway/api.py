@@ -26,7 +26,8 @@ log = logging.getLogger(__name__)
 
 _JSON_OVERHEAD = 16 * 1024  # place pour le reste du JSON autour du texte
 _MULTIPART_OVERHEAD = 64 * 1024  # en-têtes multipart et champ meta autour du fichier
-_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# Caractères de contrôle et séparateurs de ligne : remplacés partout, rien ne casse les journaux.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 # --------------------------------------------------------------------------- Modèles
@@ -91,8 +92,14 @@ def create_app(gateway: Gateway) -> FastAPI:
         finally:
             await gateway.close()
 
-    app = FastAPI(title="VEAF SRS Gateway", version="0.1.0", lifespan=lifespan,
-                  docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(
+        title="VEAF SRS Gateway",
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.state.gateway = gateway
 
     @app.exception_handler(RequestValidationError)
@@ -144,9 +151,18 @@ def create_app(gateway: Gateway) -> FastAPI:
         mods = [Modulation[m] for m in meta.modulations]
         if len(mods) == 1:
             mods = mods * len(meta.frequencies)
-        position = Position(meta.position.lat, meta.position.lon, meta.position.alt) if meta.position else None
-        return Message(frequencies_mhz=list(meta.frequencies), modulations=mods, coalition=meta.coalition,
-                       name=name, position=position, audio=audio, label=label)
+        position = (
+            Position(meta.position.lat, meta.position.lon, meta.position.alt) if meta.position else None
+        )
+        return Message(
+            frequencies_mhz=list(meta.frequencies),
+            modulations=mods,
+            coalition=meta.coalition,
+            name=name,
+            position=position,
+            audio=audio,
+            label=label,
+        )
 
     def accepted(link: ServerLink, message: Message) -> JSONResponse:
         queued = link.transmitter.submit(message)
@@ -197,7 +213,9 @@ def create_app(gateway: Gateway) -> FastAPI:
             raise HTTPException(status_code=400, detail=_errors(e)) from None
         data = await upload.read()
         if len(data) > limits.max_file_bytes:
-            raise HTTPException(status_code=413, detail=f"fichier trop gros (au plus {limits.max_file_bytes} octets)")
+            raise HTTPException(
+                status_code=413, detail=f"fichier trop gros (au plus {limits.max_file_bytes} octets)"
+            )
         link = target(meta)
         name = sender_name(meta)
         require_connected(link)
@@ -209,14 +227,22 @@ def create_app(gateway: Gateway) -> FastAPI:
         async def audio():
             return pcm
 
-        return accepted(link, build_message(meta, name, audio, f"fichier {upload.filename or '?'}"))
+        return accepted(
+            link, build_message(meta, name, audio, f"fichier {_clean(upload.filename or '')[:80] or '?'}")
+        )
 
     @app.get("/health", dependencies=[Depends(check_key)])
     async def health():
-        return {"servers": [
-            {"srs_port": link.srs_port, "connected": link.conn.connected, "srs_version": link.conn.server_version}
-            for link in gateway.links.values()
-        ]}
+        return {
+            "servers": [
+                {
+                    "srs_port": link.srs_port,
+                    "connected": link.conn.connected,
+                    "srs_version": link.conn.server_version,
+                }
+                for link in gateway.links.values()
+            ]
+        }
 
     return app
 

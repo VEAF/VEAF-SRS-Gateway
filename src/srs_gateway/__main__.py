@@ -18,7 +18,9 @@ from .tts import PcmCache, TtsEngine, VoiceError
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="srs-gateway", description="Passerelle SRS VEAF")
-    parser.add_argument("--config", type=Path, help="fichier TOML (défaut : $SRS_GATEWAY_CONFIG ou ./config.toml)")
+    parser.add_argument(
+        "--config", type=Path, help="fichier TOML (défaut : $SRS_GATEWAY_CONFIG ou ./config.toml)"
+    )
     args = parser.parse_args(argv)
     try:
         settings = load_settings(args.config)
@@ -29,14 +31,20 @@ def main(argv: list[str] | None = None) -> int:
     try:
         opus_lib = load_library(settings.opus_library)
         cache = PcmCache(settings.cache_dir, settings.cache_max_mb * 1024 * 1024)
-        tts = TtsEngine(settings.voices_dir, settings.allowed_voices, settings.default_voice,
-                        settings.tts_threads, cache)
+        tts = TtsEngine(
+            settings.voices_dir, settings.allowed_voices, settings.default_voice, settings.tts_threads, cache
+        )
     except (OpusError, VoiceError, OSError) as e:
         logging.getLogger("srs_gateway").error("Démarrage impossible : %s", e)
         return 2
     app = create_app(Gateway(settings, tts, opus_lib))
-    uvicorn.run(app, host=settings.listen_host, port=settings.listen_port, log_level=settings.log_level.lower(),
-                proxy_headers=True)
+    uvicorn.run(
+        app,
+        host=settings.listen_host,
+        port=settings.listen_port,
+        log_level=settings.log_level.lower(),
+        proxy_headers=True,
+    )
     return 0
 
 
