@@ -17,6 +17,8 @@ https://www.sia.aviation-civile.gouv.fr/pub/media/reglementation/file/p/h/phrase
   quatre cinq ». Dites lentement, pour laisser au pilote le temps de noter : un silence entre deux
   symboles, un plus long entre deux groupes (hémisphère, degrés, minutes, décimales, secondes), un plus
   long encore entre la latitude et la longitude (décision de David du 2026-12-07).
+- Un nombre suivi de « € », « $ » ou « % » (collé ou non) est une quantité, et le symbole se dit en
+  mots : « 500€ » → « cinq cents euros », « 50 % » → « cinquante pour cent ».
 - Sigles (2 à 5 majuscules) : épelés (§1-C2, §1-D), sauf ceux de la liste des mots.
 
 La règle ne vaut que pour les voix françaises : elle produit des mots français.
@@ -29,7 +31,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-RULE_VERSION = 3
+RULE_VERSION = 4
 
 
 class Pause(StrEnum):
@@ -126,6 +128,10 @@ _DEGREES_RE = re.compile(r"(\d)\s?°(?:\s?C\b)?")
 _MINUS_RE = re.compile(r"(?<![\w-])-(?=\d)")
 # Heure du jour : « 14h30 », « 9h05 », « 14 h » (0 à 23 h, minutes facultatives)
 _TIME_RE = re.compile(r"(?<![\w.,])([01]?\d|2[0-3])\s?h\s?([0-5]\d)?(?!\w)")
+# Nombre suivi d'un symbole d'unité : « 500€ », « 1 € », « 50 % », « 12,50 $ ».
+_SYMBOL_RE = re.compile(r"(?<![\w.,])(\d+)(?:[.,](\d+))?\s?([€$%])")
+# Symbole → (singulier, pluriel, sous-unité au pluriel)
+_CURRENCIES = {"€": ("euro", "euros", "centimes"), "$": ("dollar", "dollars", "cents")}
 _DECIMAL_RE = re.compile(r"(?<![\d.,])(\d+)[.,](\d+)(?![\d]|[.,]\d)")
 # Un entier, avec le tiret qui le colle à un mot : F-16, SA-6, Enfield 1-1 (le tiret disparaît).
 _INTEGER_RE = re.compile(r"(?:(?<=[^\W\d_])-)?(\d+)(?:-(?=\w))?")
@@ -233,6 +239,38 @@ def _tidy(text: str) -> str:
     return _BLOCK_PUNCT_RE.sub(r"\1 ]]", text).strip()
 
 
+def _quantity_decimal(whole: str, fraction: str) -> str:
+    """« 1,05 » quantité → « un virgule zéro cinq »."""
+    fraction = fraction.rstrip("0") or "0"
+    zeros = len(fraction) - len(fraction.lstrip("0"))
+    tail = ["zéro"] * zeros + ([cardinal(int(fraction))] if int(fraction) else [])
+    return f"{cardinal(int(whole))} virgule {' '.join(tail) or 'zéro'}"
+
+
+def _symbol(m: re.Match) -> str:
+    """Un nombre suivi de « € », « $ » ou « % » : une quantité, le symbole dit en mots.
+
+    « 500€ » → « cinq cents euros », « 1 € » → « un euro », « 12,50 € » → « douze euros cinquante »,
+    « 0,50 € » → « cinquante centimes », « 2,5 % » → « deux virgule cinq pour cent ».
+    """
+    whole, fraction, symbol = m.groups()
+    if symbol == "%":
+        said = _quantity_decimal(whole, fraction) if fraction else cardinal(int(whole))
+        return f"{said} pour cent"
+    singular, plural, cents_word = _CURRENCIES[symbol]
+    n = int(whole)
+    if fraction and len(fraction) > 2:
+        return f"{_quantity_decimal(whole, fraction)} {plural}"
+    cents = int(fraction.ljust(2, "0")) if fraction else 0
+    if n == 0 and cents:
+        return f"{cardinal(cents)} {cents_word}"
+    said = cardinal(n)
+    unit = singular if n < 2 else plural
+    if said.endswith(("million", "millions")):  # « un million d'euros »
+        unit = f"d'{unit}" if unit[0] in "aeiouy" else f"de {unit}"
+    return f"{said} {unit} {cardinal(cents)}" if cents else f"{said} {unit}"
+
+
 def _time(m: re.Match) -> str:
     """« 14h30 » → « quatorze heures trente », « 9h05 » → « neuf heures cinq », « 1h » → « une heure »."""
     hours = int(m.group(1))
@@ -331,6 +369,7 @@ class RadioSpeech:
         text = _DEGREES_RE.sub(lambda m: f"{m.group(1)} degrés", text)
         text = _MINUS_RE.sub("moins ", text)
         text = _TIME_RE.sub(lambda m: f" {_time(m)} ", text)
+        text = _SYMBOL_RE.sub(lambda m: f" {_symbol(m)} ", text)
         source = text  # le mot autour d'un nombre se lit dans le texte d'avant la substitution
         text = _DECIMAL_RE.sub(lambda m: f" {self._decimal(m, source)} ", source)
         source = text
@@ -362,10 +401,7 @@ class RadioSpeech:
         """Un nombre décimal : une quantité (« 1,5 km » → « un virgule cinq km ») ou un numéro."""
         _, after, _, glued_after = cls._context(text, m.start(), m.end())
         if (glued_after or after).lower() in _QUANTITY_AFTER:
-            fraction = m.group(2).rstrip("0") or "0"
-            zeros = len(fraction) - len(fraction.lstrip("0"))  # 1,05 → « un virgule zéro cinq »
-            tail = ["zéro"] * zeros + ([cardinal(int(fraction))] if int(fraction) else [])
-            return f"{cardinal(int(m.group(1)))} virgule {' '.join(tail) or 'zéro'}"
+            return _quantity_decimal(m.group(1), m.group(2))  # 1,05 → « un virgule zéro cinq »
         return decimal(m.group(1), m.group(2))
 
     @classmethod

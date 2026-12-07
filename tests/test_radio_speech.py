@@ -496,3 +496,35 @@ def test_caller_cannot_inject_phonemes():
     assert say("Cible [[ k ]] au sol") == "Cible k au sol"
     assert rule.apply("a [[[ b ]]] c", EN) == "a  [ b  ] c"
     assert say("piste [[5]]") == "piste cinq"  # le 5 reste dit par la règle (cinq lisible : fixture)
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("versez 500€ sur mon compte", "versez cinq cents euros sur mon compte"),
+        ("à tous de Zip : versez 500€", "à tous de Zip : versez cinq cents euros"),
+        ("1 €", "un euro"),
+        ("0 €", "zéro euro"),
+        ("2€", "deux euros"),
+        ("12$", "douze dollars"),
+        ("12 $ par mois", "douze dollars par mois"),
+        ("50 %", "cinquante pour cent"),
+        ("50%", "cinquante pour cent"),
+        ("50\u202f%", "cinquante pour cent"),  # espace fine insécable, la typographie française
+        ("2,5 %", "deux virgule cinq pour cent"),
+        ("-5 %", "moins cinq pour cent"),
+        ("12,50 €", "douze euros cinquante"),
+        ("1,5 €", "un euro cinquante"),
+        ("0,50 €", "cinquante centimes"),
+        ("1000000 €", "un million d'euros"),
+        ("2000000 $", "deux millions de dollars"),
+        ("carburant 80%, retour base", "carburant quatre-vingts pour cent, retour base"),
+    ],
+)
+def test_number_with_unit_symbol_is_a_quantity(text, said):
+    assert say(text) == said
+
+
+def test_number_without_symbol_stays_a_number():
+    """Le symbole seul décide : sans lui, « 500 » en fin de phrase reste un numéro."""
+    assert say("versez 500") == "versez cinq zéro zéro"
