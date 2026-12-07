@@ -371,9 +371,9 @@ def test_not_mgrs(text):
 @pytest.mark.parametrize(
     ("text", "said"),
     [
-        ("2 SAM 10 km au nord", "deux S-A-M dix km au nord"),
+        ("2 SAM 10 km au nord", "deux SAM dix km au nord"),
         ("2 GBU 12 sur la cible", "deux G-B-U douze sur la cible"),
-        ("1 FAC 12", "un F-A-C unité deux"),
+        ("1 FAC 12", "un FAC unité deux"),
     ],
 )
 def test_not_mgrs_said_as_before(text, said):
@@ -468,9 +468,45 @@ def test_not_sigles(text):
     assert say(text) == text
 
 
-def test_word_list_is_configurable():
-    custom = RadioSpeech.create(words=["SAM"])
-    assert custom.apply("SAM et SEAD", FR) == "SAM et S-E-A-D"
+def test_word_lists_are_configurable():
+    """`words` force un mot, `spelled` force l'épellation ; sinon le critère décide."""
+    custom = RadioSpeech.create(words=["QNH"], spelled=["SAM"])
+    assert custom.apply("QNH, SAM, SEAD, UHF", FR) == "QNH, S-A-M, SEAD, U-H-F"
+
+
+# Corpus de sigles d'aviation militaire et de DCS : sortie de la règle figée (point 7 du lot, 2026-12-07).
+# Un mot = dit comme un mot ; des tirets = épelé ; sinon, le lexique. À revoir à l'écoute (WAV 113 à 118).
+SIGLES = {
+    "SAM": "SAM", "MANPADS": "manpad", "AAA": "triple A", "SEAD": "SEAD", "DEAD": "DEAD", "CAP": "CAP",
+    "CAS": "CAS", "BDA": "B-D-A", "IFF": "I-F-F", "RWR": "R-W-R", "ECM": "E-C-M", "HARM": "HARM",
+    "JDAM": "J-D-A-M", "GBU": "G-B-U", "AGM": "A-G-M", "AIM": "AIM", "AMRAAM": "AMRAAM", "ATIS": "ATIS",
+    "ILS": "I-L-S", "TACAN": "TACAN", "VOR": "V-O-R", "NDB": "N-D-B", "DME": "D-M-E", "QNH": "Q-N-H",
+    "QFE": "Q-F-E", "UHF": "U-H-F", "VHF": "V-H-F", "NOTAM": "NOTAM", "AWACS": "AWACS", "JTAC": "jitac",
+    "FAC": "FAC", "IP": "I-P", "CP": "C-P", "RTB": "R-T-B", "BVR": "B-V-R", "WVR": "W-V-R", "EWR": "E-W-R",
+    "SA": "S-A", "IR": "I-R", "NVG": "N-V-G", "HUD": "HUD", "MFD": "M-F-D", "INS": "I-N-S", "GPS": "G-P-S",
+    "RADAR": "RADAR", "LASER": "LASER", "OTAN": "OTAN", "ONU": "O-N-U", "VEAF": "V-E-A-F", "ATC": "A-T-C",
+    "SAR": "SAR", "AGL": "A-G-L", "MSL": "M-S-L", "OK": "OK",
+}  # fmt: skip
+
+
+def test_sigle_corpus():
+    assert {s: say(s) for s in SIGLES} == SIGLES
+
+
+@pytest.mark.parametrize(
+    ("sigle", "said"),
+    [
+        ("STRAP", True),  # début de mot possible : STR
+        ("JDAM", False),  # JD ne commence pas un mot
+        ("HARM", True),  # RM finit un mot
+        ("ECM", False),  # CM ne finit pas un mot
+        ("ABCDE", False),  # trois consonnes entre deux voyelles
+        ("OK", False),  # deux lettres : épelé, sauf liste `words`
+        ("NDB", False),  # pas de voyelle
+    ],
+)
+def test_pronounceable(sigle, said):
+    assert radio_speech.pronounceable(sigle) is said
 
 
 def test_lexicon_replaces_whole_words_before_the_rule():
@@ -624,7 +660,7 @@ def test_frequency_has_no_pause():
 
 def test_brevity_words_are_said_as_words_and_true_acronyms_spelled():
     assert say("BREAK BREAK, PAN PAN, BRA 270, STOP") == "BREAK BREAK, PAN PAN, BRA deux sept zéro, STOP"
-    assert say("QNH, ILS, ATIS, UHF, VHF") == "Q-N-H, I-L-S, A-T-I-S, U-H-F, V-H-F"
+    assert say("QNH, ILS, ATIS, UHF, VHF") == "Q-N-H, I-L-S, ATIS, U-H-F, V-H-F"
 
 
 def test_caller_cannot_inject_phonemes():

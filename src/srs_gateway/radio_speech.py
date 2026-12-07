@@ -25,7 +25,9 @@ https://www.sia.aviation-civile.gouv.fr/pub/media/reglementation/file/p/h/phrase
 - Coordonnées MGRS (« 36 S XA 79153 42692 ») : la zone en mots, la bande et le carré en alphabet OTAN,
   easting et northing chiffre par chiffre, avec les silences d'une coordonnée (décision de David du
   2026-12-07) : « trente-six Sierra · X-ray · Alpha · sept · neuf · unité · cinq · trois · quatre … ».
-- Sigles (2 à 5 majuscules) : épelés (§1-C2, §1-D), sauf ceux de la liste des mots.
+- Sigles (2 à 5 majuscules), selon l'usage français (décision de David du 2026-12-07) : dits comme un mot
+  quand ils se prononcent (SAM, NOTAM, OTAN), épelés sinon (UHF, QNH, GBU) ; critère dans `pronounceable`.
+  Deux listes forcent un cas que le critère rate : `words` (toujours un mot), `spelled` (toujours épelé).
 
 La règle ne vaut que pour les voix françaises : elle produit des mots français.
 """
@@ -37,7 +39,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-RULE_VERSION = 6
+RULE_VERSION = 7
 
 
 class Pause(StrEnum):
@@ -75,9 +77,9 @@ _AROUND_PAUSE_RE = re.compile(" ?([\x01\x02\x03]) ?")
 FIVE = "[[ sˌɛ̃kk ]]"
 DIGITS = ("zéro", "unité", "deux", "trois", "quatre", FIVE, "six", "sept", "huit", "neuf")
 
-# Sigles dits comme un mot : SEAD et JTAC (décision de David), NOTAM (manuel §1-D), OK et AWACS (usage).
-# Mots en majuscules dits comme un mot : sigles qui se prononcent, mots de procédure radio et de brevity
-# (2 à 5 lettres ; au-delà, un mot en capitales n'est jamais épelé). Les autres sigles sont épelés.
+# Mots en majuscules toujours dits comme un mot, même si `pronounceable` les épellerait (OK : deux
+# lettres). Les mots de procédure radio et de brevity sont listés pour qu'aucun changement du critère ne
+# les fasse épeler. Au-delà de 5 lettres, un mot en capitales n'est jamais épelé.
 DEFAULT_WORDS = (
     *("SEAD", "JTAC", "NOTAM", "OK", "AWACS"),
     *("BREAK", "STOP", "PAN", "ROGER", "WILCO", "COPY", "CHECK", "CLEAR", "ABORT", "HOLD"),
@@ -93,7 +95,9 @@ _ELISIONS = {
     for apostrophe in ("'", "’")
     for form in ("p_tit", "p_tits", "pt_it", "pt_its")
 }
-DEFAULT_LEXICON = {"JTAC": "jitac", **_ELISIONS}
+# Sigles toujours épelés, même s'ils se prononcent selon le critère : l'usage les épelle.
+DEFAULT_SPELLED = ("VEAF", "ILS", "ONU", "VOR", "INS")
+DEFAULT_LEXICON = {"JTAC": "jitac", "AAA": "triple A", "MANPADS": "manpad", **_ELISIONS}
 
 # Mot avant le nombre qui en fait un numéro (décision de David ; manuel §1-E pour piste et radiale).
 _NUMBER_BEFORE = {
@@ -393,6 +397,43 @@ def designation(m: re.Match) -> str:
     return f"{said} {number_said}"
 
 
+_VOWELS = frozenset("AEIOUY")
+# Débuts de mot possibles en français (ou dans un mot anglais courant) : deux ou trois consonnes.
+_ONSETS = frozenset(
+    {"BL", "BR", "CH", "CL", "CR", "DR", "FL", "FR", "GL", "GR", "PH", "PL", "PR", "SC", "SK", "SL", "SM"}
+    | {"SN", "SP", "ST", "SW", "TH", "TR", "VR", "WR", "SCR", "SPR", "STR"}
+)
+# Fins de mot possibles : deux consonnes après la dernière voyelle.
+_CODAS = frozenset(
+    {"CK", "CS", "CT", "KS", "LD", "LK", "LM", "LS", "LT", "MP", "MS", "ND", "NG", "NK", "NS", "NT", "PS"}
+    | {"RC", "RD", "RG", "RK", "RM", "RN", "RS", "RT", "SK", "SP", "ST", "TS"}
+)
+
+
+def pronounceable(sigle: str) -> bool:
+    """Un sigle en majuscules se dit-il comme un mot ? Critère déterministe (`docs/API.md`, « Sigles ») :
+
+    - au moins 3 lettres, dont une voyelle (A, E, I, O, U, Y) ;
+    - avant la première voyelle, une consonne, ou un début de mot possible (`_ONSETS` : TR, ST, STR…) ;
+    - entre deux voyelles, au plus deux consonnes ;
+    - après la dernière voyelle, au plus deux consonnes, et deux seulement si elles finissent un mot
+      (`_CODAS` : RM, ST, CS…).
+
+    SAM, NOTAM, OTAN, AWACS, HARM se prononcent ; UHF, QNH, GBU, JDAM, ECM, IFF, DME s'épellent.
+    """
+    if len(sigle) < 3 or not any(c in _VOWELS for c in sigle):
+        return False
+    runs = re.findall(r"[^AEIOUY]+", sigle)
+    head = runs[0] if sigle[0] not in _VOWELS else ""
+    tail = runs[-1] if sigle[-1] not in _VOWELS else ""
+    if len(head) > 1 and head not in _ONSETS:
+        return False
+    if len(tail) > 2 or (len(tail) == 2 and tail not in _CODAS):
+        return False
+    inner = runs[1 if head else 0 : len(runs) - (1 if tail else 0)]
+    return all(len(r) <= 2 for r in inner)
+
+
 def spell(sigle: str) -> str:
     """Sigle épelé pour Piper : « V-E-A-F ».
 
@@ -405,9 +446,11 @@ def spell(sigle: str) -> str:
 
 @dataclass(frozen=True)
 class RadioSpeech:
-    """Règle « parler radio ». `words` : sigles dits comme un mot ; `lexicon` : mot → texte dit."""
+    """Règle « parler radio ». `words` : toujours dits comme un mot ; `spelled` : toujours épelés ;
+    `lexicon` : mot → texte dit."""
 
     words: frozenset[str] = field(default_factory=lambda: frozenset(DEFAULT_WORDS))
+    spelled: frozenset[str] = field(default_factory=lambda: frozenset(DEFAULT_SPELLED))
     lexicon: Mapping[str, str] = field(default_factory=lambda: dict(DEFAULT_LEXICON))
     pauses: Mapping[Pause, float] = field(default_factory=lambda: dict(DEFAULT_PAUSES))
 
@@ -417,9 +460,23 @@ class RadioSpeech:
         words: Iterable[str] = DEFAULT_WORDS,
         lexicon: Mapping[str, str] | None = None,
         pauses: Mapping[Pause, float] | None = None,
+        spelled: Iterable[str] = DEFAULT_SPELLED,
     ):
         lexicon = DEFAULT_LEXICON if lexicon is None else lexicon
-        return cls(frozenset(words), dict(lexicon), {**DEFAULT_PAUSES, **(pauses or {})})
+        return cls(
+            words=frozenset(words),
+            spelled=frozenset(spelled),
+            lexicon=dict(lexicon),
+            pauses={**DEFAULT_PAUSES, **(pauses or {})},
+        )
+
+    def sigle(self, sigle: str) -> str:
+        """Un sigle (2 à 5 majuscules) tel qu'il se dit : comme un mot, ou épelé."""
+        if sigle in self.words:
+            return sigle
+        if sigle in self.spelled or not pronounceable(sigle):
+            return spell(sigle)
+        return sigle
 
     @staticmethod
     def applies_to(voice: str) -> bool:
@@ -491,7 +548,7 @@ class RadioSpeech:
         text = _DECIMAL_RE.sub(lambda m: f" {self._decimal(m, source)} ", source)
         source = text
         text = _INTEGER_RE.sub(lambda m: f" {self._integer(m, source)} ", source)
-        text = _SIGLE_RE.sub(lambda m: m.group(0) if m.group(0) in self.words else spell(m.group(0)), text)
+        text = _SIGLE_RE.sub(lambda m: self.sigle(m.group(0)), text)
         text = _SPACES_RE.sub(" ", text)
         text = _AROUND_PAUSE_RE.sub(r"\1", text)  # pas d'espace autour d'un repère
         return _tidy(text)

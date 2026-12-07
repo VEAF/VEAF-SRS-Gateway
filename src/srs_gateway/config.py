@@ -8,7 +8,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .radio_speech import DEFAULT_LEXICON, DEFAULT_PAUSES, DEFAULT_WORDS, Pause, RadioSpeech
+from .radio_speech import DEFAULT_LEXICON, DEFAULT_PAUSES, DEFAULT_SPELLED, DEFAULT_WORDS, Pause, RadioSpeech
 
 ENV_CONFIG = "SRS_GATEWAY_CONFIG"
 ENV_API_KEY = "SRS_GATEWAY_API_KEY"
@@ -167,13 +167,17 @@ MAX_PAUSE_S = 10.0
 
 
 def _speech(raw: dict) -> RadioSpeech:
-    """Section [speech] : sigles dits comme un mot (`words`), remplacements (`[speech.lexicon]`),
+    """Section [speech] : sigles toujours dits comme un mot (`words`) ou toujours épelés (`spelled`),
+    remplacements (`[speech.lexicon]`),
     silences d'une coordonnée (`pause_symbol`, `pause_group`, `pause_lat_lon`)."""
     if not isinstance(raw, dict):
         raise ConfigError("[speech] doit être une section")
     words = raw.get("words", list(DEFAULT_WORDS))
     if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() for w in words):
         raise ConfigError("speech.words doit être une liste de mots")
+    spelled = raw.get("spelled", list(DEFAULT_SPELLED))
+    if not isinstance(spelled, list) or not all(isinstance(w, str) and w.strip() for w in spelled):
+        raise ConfigError("speech.spelled doit être une liste de mots")
     lexicon = raw.get("lexicon", DEFAULT_LEXICON)
     if not isinstance(lexicon, dict) or not all(
         isinstance(k, str) and k.strip() and isinstance(v, str) for k, v in lexicon.items()
@@ -185,7 +189,12 @@ def _speech(raw: dict) -> RadioSpeech:
         if not isinstance(value, int | float) or isinstance(value, bool) or not 0 <= value <= MAX_PAUSE_S:
             raise ConfigError(f"speech.{key} doit être un nombre de secondes entre 0 et {MAX_PAUSE_S:g}")
         pauses[pause] = float(value)
-    return RadioSpeech.create([w.strip() for w in words], {k.strip(): v for k, v in lexicon.items()}, pauses)
+    return RadioSpeech.create(
+        [w.strip() for w in words],
+        {k.strip(): v for k, v in lexicon.items()},
+        pauses,
+        [w.strip() for w in spelled],
+    )
 
 
 def load_settings(path: Path | None = None) -> Settings:

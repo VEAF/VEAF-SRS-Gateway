@@ -23,7 +23,7 @@ Licence : GPL-3.0 (voir `LICENSE`).
   Détail et raisons : [docs/API.md](docs/API.md), « Précisions de l'implémentation ».
 - File bornée par canal et par serveur (`max_queue`, 20 par défaut) : au-delà, réponse 429.
 - Synthèse Piper sur un seul thread, cache disque des messages déjà dits (même texte, même voix).
-- Règle « parler radio » pour les voix françaises : sigles épelés, nombres, fréquences et coordonnées dits selon la phraséologie de la DGAC (« unité », « décimale »).
+- Règle « parler radio » pour les voix françaises : sigles dits comme un mot ou épelés selon l'usage, nombres, fréquences et coordonnées dits selon la phraséologie de la DGAC (« unité », « décimale »).
   Détail, sources et réglages (`[speech]`) : [docs/API.md](docs/API.md), « Parler radio ».
 - API HTTP : `POST /say`, `POST /play`, `GET /health`, avec une clé en en-tête `X-API-Key` ; une clé par client (le bot, le site), dont le nom apparaît dans les journaux.
 

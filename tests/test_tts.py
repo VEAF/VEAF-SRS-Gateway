@@ -147,10 +147,10 @@ async def test_cache_key_is_the_spoken_text(fake_engine):
 
 async def test_rule_change_is_not_served_from_cache(fake_engine):
     engine, said = fake_engine
-    await engine.synthesize("SAM", FR)
-    engine.speech = RadioSpeech.create(words=["SAM"])
-    await engine.synthesize("SAM", FR)
-    assert [t for _, t in said] == ["S-A-M", "SAM"]
+    await engine.synthesize("QNH", FR)
+    engine.speech = RadioSpeech.create(words=["QNH"])
+    await engine.synthesize("QNH", FR)
+    assert [t for _, t in said] == ["Q-N-H", "QNH"]
 
 
 def test_trim_silence():

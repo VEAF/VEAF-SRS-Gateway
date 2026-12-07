@@ -153,7 +153,7 @@ Un `400` ne renvoie jamais le texte reçu : il peut venir d'un marqueur F10.
 
 ### Parler radio
 
-Avant la synthèse, la passerelle réécrit le texte comme un opérateur le dirait à la radio : c'est la règle « parler radio » (`src/srs_gateway/radio_speech.py`, version 6).
+Avant la synthèse, la passerelle réécrit le texte comme un opérateur le dirait à la radio : c'est la règle « parler radio » (`src/srs_gateway/radio_speech.py`, version 7).
 Elle vaut pour tous les canaux et toutes les requêtes `/say` dont la voix est française (`fr_…`).
 Avec une voix d'une autre langue, le texte part tel quel : la règle produit des mots français.
 Le contrat ne change pas : le champ `text` reste le texte écrit, et les journaux gardent ce texte-là.
@@ -180,13 +180,17 @@ Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), 
 | `A-10`, `F-16`, `B-52`, `MiG-29`, `Su-27`, `SA-6` | « ah disse », « èf seize », « bé cinquante-deux », « Mig vingt-neuf », « S-U vingt-sept », « S-A sisse » : une désignation d'avion ou de système (1 à 3 majuscules, ou un préfixe de la liste `MiG`, `Su`, `Mi`, `Ka`, `Tu`, `Il`, `Yak`, `An`, `Be` ; un tiret ; un nombre ; `Uzi-1` n'en est pas une) se dit lettres puis nombre en mots. Une lettre seule se dit par son nom (« ah », « bé », « èf »… : seul, « A » serait lu comme le verbe) ; des majuscules restent un sigle, épelé ; `MiG` et `Yak` se disent comme un mot (`MiG` écrit « Mig » pour Piper, sinon « mi jé ») ; les autres préfixes de la liste sont épelés (« S-U », « M-I », « K-A »…), choix de David à l'écoute ; le nombre garde sa consonne finale, que Piper tait devant une consonne (« un dix repéré » : `dˈi`) : `10` s'écrit « disse » (choix de David à l'écoute), `6` « sisse » et `8` « huite » (mesurés sur les phonèmes : `sˈi`, `yˈi` sinon) | décision de David (2026-12-07) : « A-10 » se disait « A … unité zéro » |
 | `F16`, `Enfield 1-1`, `Enfield 11` | « F unité six », « Enfield unité unité » : un code ou un indicatif | règle des nombres |
 | `3 bandits`, `1 cible` | « trois bandits », « une cible » : suivi d'un mot, on compte quelque chose | règle des nombres |
-| `VHF`, `UHF` | épelés, lettres reliées par des tirets : `V-H-F` | manuel §1-C2 et §1-D |
-| `SEAD`, `NOTAM`, `OK`, `AWACS` ; `BREAK`, `STOP`, `PAN`, `ROGER`, `BRA`, `BOGEY`… | comme un mot : sigles qui se prononcent, mots de procédure radio et de brevity | liste `speech.words` |
+| `VHF`, `UHF`, `QNH`, `GBU`, `JDAM`, `IFF` | épelés, lettres reliées par des tirets : `V-H-F` : un sigle qui ne se prononce pas (critère plus bas) | manuel §1-C2 et §1-D ; usage français, décision de David (2026-12-07) |
+| `SAM`, `SEAD`, `NOTAM`, `OTAN`, `AWACS`, `ATIS`, `HARM`, `FAC` | comme un mot : un sigle qui se prononce (critère plus bas) | usage français, décision de David (2026-12-07) |
+| `VEAF`, `ILS`, `ONU`, `VOR`, `INS` | épelés, bien qu'ils se prononcent selon le critère : l'usage les épelle | liste `speech.spelled` |
+| `OK` ; `BREAK`, `STOP`, `PAN`, `ROGER`, `BRA`, `BOGEY`… | toujours comme un mot, quoi que dise le critère : mots de procédure radio et de brevity | liste `speech.words` |
+| `AAA`, `MANPADS` | « triple A », « manpad » | lexique par défaut |
 | `JTAC` | « jitac » (sinon Piper dit « jeutac ») | lexique par défaut, choisi à l'oreille par David |
 | `p'tit`, `p'tits`, `pt'it`, `pt'its` (apostrophe droite ou typographique) | écrits « ptit », « ptits » pour Piper, qui les dit « pti » ; sinon il dit « pitit » ou épelle « pé té i » | lexique par défaut (2026-12-07) |
 
 Ce que le manuel ne tranche pas, décidé ici :
 
+- **Un sigle se dit comme un mot s'il se prononce, épelé sinon** (usage français, décision de David du 2026-12-07). Le critère (`pronounceable`) est déterministe : au moins 3 lettres dont une voyelle (A, E, I, O, U, Y) ; avant la première voyelle, une seule consonne ou un début de mot possible (BL, BR, CH, CL, CR, DR, FL, FR, GL, GR, PH, PL, PR, SC, SK, SL, SM, SN, SP, ST, SW, TH, TR, VR, WR, SCR, SPR, STR) ; au plus deux consonnes de suite entre deux voyelles ; après la dernière voyelle, au plus deux consonnes, et deux seulement si elles finissent un mot (CK, CS, CT, KS, LD, LK, LM, LS, LT, MP, MS, ND, NG, NK, NS, NT, PS, RC, RD, RG, RK, RM, RN, RS, RT, SK, SP, ST, TS). Il a été choisi sur un corpus de 54 sigles d'aviation militaire et de DCS, figé dans `tests/test_radio_speech.py` (`SIGLES`). Ce qu'il rate passe par `speech.spelled` (toujours épelé), `speech.words` (toujours un mot) ou le lexique. Attention : un sigle dit comme un mot est lu à la française, consonne finale muette comprise (`ATIS` : « ati », `CAS` : « sa », `AIM` : « in ») ; une entrée de lexique corrige ces cas.
 - **Un sigle, c'est 2 à 5 majuscules sans accent, seules** (pas collées à une minuscule : `MiG` reste un mot). Un mot de 6 majuscules ou plus (« ATTENTION ») se lit comme un mot : c'est un mot écrit en capitales, pas un sigle. Raison : un message de mission écrit en capitales ne doit pas être épelé mot à mot ; les sigles de la radio tiennent en 5 lettres.
 - **Une quantité se dit en mots, un numéro chiffre par chiffre** (décision de David du 2026-12-07). Un nombre est une quantité quand il est suivi d'une unité (pieds, ft, mètres, nœuds, kt, minutes, secondes, heures, milles, nm, km, collée ou non : `12km`, `1h`). Un nombre est un numéro quand il suit un mot de numéro (cap, piste, QNH, QFE, transpondeur, squawk, code, radiale, « sur »), quand il a un zéro de tête, quand il est collé à des lettres devant (`F16`) ou relié par un tiret (`1-1`), ou quand il est suivi de « degrés ». Le niveau suit le manuel : chiffre par chiffre, sauf un multiple de cent. Les mots de quantité au féminin (minute, seconde, heure, cible) font « une », « vingt et une ».
 - **Un nombre sans unité ni mot de numéro** : suivi d'un mot, c'est une quantité (« 3 bandits » : on compte quelque chose) ; seul ou en fin de phrase, c'est un numéro (« Enfield 11 », « Mission 12 »). Raison : un nombre isolé, dans un message de mission, est presque toujours un indicatif ou un repère ; un nombre devant un nom compte ce nom. Pour forcer l'autre lecture, écrire l'unité ou le mot de numéro.
@@ -223,9 +227,10 @@ Les fréquences et les autres nombres n'ont pas de silence.
 
 `[speech]` dans la configuration :
 
-- `words` : sigles dits comme un mot. La liste du fichier remplace celle par défaut : `SEAD`, `JTAC`, `NOTAM`, `OK`, `AWACS`, `BREAK`, `STOP`, `PAN`, `ROGER`, `WILCO`, `COPY`, `CHECK`, `CLEAR`, `ABORT`, `HOLD`, `BRA`, `BOGEY`, `CLEAN`, `FENCE`, `ANGEL`, `TALLY`, `BLIND`, `BINGO`, `JOKER`, `MERGE`, `SPIKE`, `NAKED`, `GROUP`, `LEAD`, `TRAIL`, `HOT`, `COLD`, `BEAM`, `DRAG`, `CAP`. Un mot de 6 lettres ou plus n'est jamais épelé, il n'a pas besoin d'y être (`MAYDAY`, `SPLASH`).
+- `spelled` : sigles toujours épelés, même s'ils se prononcent selon le critère. Par défaut : `VEAF`, `ILS`, `ONU`, `VOR`, `INS`. La liste du fichier remplace celle par défaut.
+- `words` : sigles toujours dits comme un mot, même si le critère les épellerait. La liste du fichier remplace celle par défaut : `SEAD`, `JTAC`, `NOTAM`, `OK`, `AWACS`, `BREAK`, `STOP`, `PAN`, `ROGER`, `WILCO`, `COPY`, `CHECK`, `CLEAR`, `ABORT`, `HOLD`, `BRA`, `BOGEY`, `CLEAN`, `FENCE`, `ANGEL`, `TALLY`, `BLIND`, `BINGO`, `JOKER`, `MERGE`, `SPIKE`, `NAKED`, `GROUP`, `LEAD`, `TRAIL`, `HOT`, `COLD`, `BEAM`, `DRAG`, `CAP`. Un mot de 6 lettres ou plus n'est jamais épelé, il n'a pas besoin d'y être (`MAYDAY`, `SPLASH`).
 - `pause_symbol`, `pause_group`, `pause_lat_lon` : les silences d'une coordonnée, en secondes, de 0 à 10.
-- `[speech.lexicon]` : remplacements mot pour mot, appliqués avant la règle, pour imposer une prononciation. Par défaut : `JTAC = "jitac"` et les formes de « p'tit » (voir le tableau). Une section dans le fichier remplace ce défaut en entier. Le texte de remplacement passe ensuite par la règle.
+- `[speech.lexicon]` : remplacements mot pour mot, appliqués avant la règle, pour imposer une prononciation. Par défaut : `JTAC = "jitac"`, `AAA = "triple A"`, `MANPADS = "manpad"` et les formes de « p'tit » (voir le tableau). Une section dans le fichier remplace ce défaut en entier. Le texte de remplacement passe ensuite par la règle.
 
 ### Canaux et connexions
 

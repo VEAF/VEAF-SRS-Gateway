@@ -1,7 +1,7 @@
 import pytest
 
 from srs_gateway.config import ENV_API_KEY, LEGACY_CLIENT, MIN_KEY_LENGTH, ConfigError, load_settings
-from srs_gateway.radio_speech import DEFAULT_LEXICON, DEFAULT_WORDS, Pause
+from srs_gateway.radio_speech import DEFAULT_LEXICON, DEFAULT_SPELLED, DEFAULT_WORDS, Pause
 
 BASE = """
 [[servers]]
@@ -38,6 +38,9 @@ def test_speech_defaults_and_overrides(tmp_path, monkeypatch):
     assert "SEAD" in s.speech.words and "JTAC" in s.speech.words
     assert s.speech.lexicon["JTAC"] == "jitac"  # choisi à l'oreille par David
     assert s.speech.lexicon["p'tits"] == "ptits"
+    assert "VEAF" in s.speech.spelled
+    s = load_settings(write(tmp_path, '[speech]\nspelled = ["SAM"]\n' + BASE))
+    assert s.speech.spelled == frozenset({"SAM"})
     text = '[speech]\nwords = ["SAM"]\n[speech.lexicon]\nJTAC = "djé-tac"\n' + BASE
     s = load_settings(write(tmp_path, text))
     assert s.speech.words == frozenset({"SAM"})  # la liste du fichier remplace celle par défaut
@@ -150,6 +153,7 @@ def test_invalid_clients(tmp_path, monkeypatch, text, bot_key, site_key, message
         ('[gateway]\ndefault_channel = "web"\n' + BASE, KEY),
         ('[speech]\nwords = "SEAD"\n' + BASE, KEY),  # une liste attendue
         ("[speech]\nwords = [1]\n" + BASE, KEY),
+        ('[speech]\nspelled = "VEAF"\n' + BASE, KEY),
         ("[speech.lexicon]\nJTAC = 3\n" + BASE, KEY),
         ('speech = "x"\n' + BASE, KEY),
         ("[speech]\npause_symbol = -1\n" + BASE, KEY),
@@ -183,6 +187,7 @@ def test_example_config_is_valid(monkeypatch):
     assert [(c.id, c.name, c.connections) for c in s.channels] == [("missions", "VEAF Missions", 3)]
     assert s.limits.max_queue == 20
     assert s.speech.words == frozenset(DEFAULT_WORDS)
+    assert s.speech.spelled == frozenset(DEFAULT_SPELLED)
 
 
 def test_example_config_commented_channels_are_valid(tmp_path, monkeypatch):
