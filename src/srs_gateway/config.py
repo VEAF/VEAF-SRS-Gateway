@@ -60,6 +60,9 @@ class WebConfig:
     max_tx_s: float = 60.0  # émission continue au-delà de laquelle la passerelle coupe
     max_session_s: float = 7200.0  # durée d'une session ; ensuite, nouveau ticket (droits revérifiés)
     guard_frequencies_mhz: tuple[float, ...] = (243.0, 121.5)  # réservées aux tickets `guard`
+    # Fréquences d'une même émission (masque de radios) ; SRS : la radio choisie et 3 radios en simultané
+    # (`MaxSimultaneousTransmissions` de l'overlay AWACS)
+    max_tx_frequencies: int = 4
 
 
 @dataclass(frozen=True)
@@ -294,6 +297,9 @@ def _web(raw, client_names: set[str], max_name_chars: int) -> WebConfig:
         max_tx_s=_positive_number(raw.get("max_tx_s", d.max_tx_s), "web.max_tx_s"),
         max_session_s=_positive_number(raw.get("max_session_s", d.max_session_s), "web.max_session_s"),
         guard_frequencies_mhz=tuple(float(f) for f in guard),
+        max_tx_frequencies=_positive_int(
+            raw.get("max_tx_frequencies", d.max_tx_frequencies), "web.max_tx_frequencies"
+        ),
     )
 
 
