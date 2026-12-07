@@ -10,7 +10,7 @@ from test_audio import make_file
 
 from srs_gateway.api import create_app
 from srs_gateway.audio import ffmpeg_path
-from srs_gateway.config import Limits, ServerConfig, Settings
+from srs_gateway.config import ChannelConfig, Limits, ServerConfig, Settings
 from srs_gateway.gateway import Gateway
 from srs_gateway.protocol import MsgType
 from srs_gateway.tts import VoiceError
@@ -42,12 +42,14 @@ async def setup(fake_srs, opus_lib):
     settings = Settings(
         api_key=KEY,
         servers=[ServerConfig(fake_srs.port, fake_srs.host), ServerConfig(5999, "127.0.0.1")],
-        limits=Limits(max_text_chars=200, max_file_bytes=200_000, max_frequencies=3),
+        channels=[ChannelConfig("missions", "VEAF Missions", 2), ChannelConfig("atc", "VEAF ATC", 1)],
+        limits=Limits(max_text_chars=200, max_file_bytes=200_000, max_frequencies=3, max_queue=3),
     )
     tts = FakeTts()
     gateway = Gateway(settings, tts, opus_lib, timing=FAST, settle_s=0.01)
     await gateway.start()
-    await gateway.links[fake_srs.port].conn.wait_connected(2)
+    for conn in gateway.links[fake_srs.port].connections:
+        await conn.wait_connected(2)
     app = create_app(gateway)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gw") as client:
         yield client, gateway, tts, fake_srs.port
@@ -82,7 +84,7 @@ async def test_say_uses_requested_voice(setup):
     assert r.status_code == 202
     link = gateway.links[port]
     async with asyncio.timeout(3):
-        while link.transmitter.pending:
+        while link.transmitter.pending():
             await asyncio.sleep(0.01)
     assert tts.calls == [("Information Alpha", "fr_FR-siwis-medium")]
 
@@ -176,7 +178,13 @@ async def test_health(setup):
     r = await client.get("/health", headers=H)
     assert r.status_code == 200
     servers = {s["srs_port"]: s for s in r.json()["servers"]}
-    assert servers[port] == {"srs_port": port, "connected": True, "srs_version": "2.4.1.0"}
+    assert servers[port] == {
+        "srs_port": port,
+        "connected": True,
+        "srs_version": "2.4.1.0",
+        "connections_up": 3,
+        "connections_total": 3,
+    }
     assert servers[5999]["connected"] is False
 
 
@@ -239,8 +247,29 @@ async def test_control_characters_are_cleaned(setup, fake_srs):
     r = await client.post("/say", json=say_body(port, text="ligne 1\nligne 2\x00", name="A\r\nB"), headers=H)
     assert r.status_code == 202
     async with asyncio.timeout(3):
-        while gateway.links[port].transmitter.pending:
+        while gateway.links[port].transmitter.pending():
             await asyncio.sleep(0.01)
     assert tts.calls[-1][0] == "ligne 1 ligne 2"
-    names = [m["Client"]["Name"] for m in fake_srs.of_type(MsgType.RADIO_UPDATE)]
-    assert "A  B" in names
+    names = {m["Client"]["Name"] for m in fake_srs.of_type(MsgType.RADIO_UPDATE)}
+    assert names <= {"VEAF Missions 1", "VEAF Missions 2", "VEAF ATC"}  # `name` ne renomme rien
+
+
+async def test_channel_field(setup):
+    client, gateway, _, port = setup
+    r = await client.post("/say", json=say_body(port, channel="atc"), headers=H)
+    assert r.status_code == 202
+    r = await client.post("/say", json=say_body(port, channel="web"), headers=H)
+    assert r.status_code == 400 and "canal" in r.text
+
+
+async def test_queue_full_is_429(setup):
+    client, gateway, _, port = setup
+    codes = [
+        (await client.post("/say", json=say_body(port, channel="atc"), headers=H)).status_code
+        for _ in range(4)
+    ]
+    assert codes == [202, 202, 202, 429]
+    r = await client.post("/say", json=say_body(port, channel="atc"), headers=H)
+    assert r.status_code == 429 and "detail" in r.json()
+    r = await client.post("/say", json=say_body(port), headers=H)  # l'autre canal n'est pas plein
+    assert r.status_code == 202

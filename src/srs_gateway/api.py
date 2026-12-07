@@ -19,7 +19,7 @@ from starlette.datastructures import UploadFile
 from .audio import AudioError, decode_file
 from .gateway import Gateway, ServerLink
 from .protocol import Modulation, Position
-from .transmitter import Message
+from .transmitter import Message, QueueFull
 from .tts import VoiceError
 
 log = logging.getLogger(__name__)
@@ -50,6 +50,7 @@ class MetaIn(BaseModel):
     coalition: int = Field(default=0, ge=0, le=2)
     name: str | None = None
     position: PositionIn | None = None
+    channel: str | None = None
 
     @field_validator("modulations", mode="before")
     @classmethod
@@ -132,25 +133,38 @@ def create_app(gateway: Gateway) -> FastAPI:
             chunks.append(chunk)
         return b"".join(chunks)
 
-    def target(meta: MetaIn) -> ServerLink:
+    channel_names = {c.id: c.name for c in settings.channels}
+
+    def target(meta: MetaIn) -> tuple[ServerLink, str]:
         if len(meta.frequencies) > limits.max_frequencies:
             raise HTTPException(status_code=400, detail=f"au plus {limits.max_frequencies} fréquences")
+        channel = meta.channel or settings.default_channel
+        if channel not in channel_names:
+            raise HTTPException(
+                status_code=400, detail=f"canal inconnu (disponibles : {', '.join(channel_names)})"
+            )
         link = gateway.links.get(meta.srs_port)
         if link is None:
             raise HTTPException(status_code=404, detail=f"srs_port inconnu : {meta.srs_port}")
-        return link
+        return link, channel
 
-    def sender_name(meta: MetaIn) -> str:
-        name = _clean(meta.name or "") or settings.name
+    def sender_name(meta: MetaIn, channel: str) -> str:
+        """Nom de l'émetteur pour les journaux ; il ne renomme pas la connexion SRS."""
+        name = _clean(meta.name or "") or channel_names[channel]
         if len(name) > limits.max_name_chars:
             raise HTTPException(status_code=400, detail=f"nom trop long (au plus {limits.max_name_chars})")
         return name
 
-    def require_connected(link: ServerLink) -> None:
-        if not link.conn.connected:
+    def require_ready(link: ServerLink, channel: str) -> None:
+        if not link.transmitter.connected(channel):
             raise HTTPException(status_code=503, detail=f"serveur SRS {link.srs_port} non connecté")
+        if link.transmitter.pending(channel) >= limits.max_queue:
+            raise HTTPException(
+                status_code=429,
+                detail=f"file pleine : {limits.max_queue} messages du canal {channel} en attente",
+            )
 
-    def build_message(meta: MetaIn, name: str, audio, label: str) -> Message:
+    def build_message(meta: MetaIn, channel: str, name: str, audio, label: str) -> Message:
         mods = [Modulation[m] for m in meta.modulations]
         if len(mods) == 1:
             mods = mods * len(meta.frequencies)
@@ -164,11 +178,15 @@ def create_app(gateway: Gateway) -> FastAPI:
             name=name,
             position=position,
             audio=audio,
+            channel=channel,
             label=label,
         )
 
     def accepted(link: ServerLink, message: Message) -> JSONResponse:
-        queued = link.transmitter.submit(message)
+        try:
+            queued = link.transmitter.submit(message)
+        except QueueFull as e:
+            raise HTTPException(status_code=429, detail=str(e)) from None
         return JSONResponse(status_code=202, content={"id": message.id, "queued": queued})
 
     @app.post("/say", dependencies=[Depends(check_key)])
@@ -183,18 +201,18 @@ def create_app(gateway: Gateway) -> FastAPI:
             raise HTTPException(status_code=400, detail="texte vide")
         if len(text) > limits.max_text_chars:
             raise HTTPException(status_code=413, detail=f"texte trop long (au plus {limits.max_text_chars})")
-        link = target(req)
-        name = sender_name(req)
+        link, channel = target(req)
+        name = sender_name(req, channel)
         try:
             voice = gateway.tts.resolve(req.voice)
         except VoiceError as e:
             raise HTTPException(status_code=400, detail=str(e)) from None
-        require_connected(link)
+        require_ready(link, channel)
 
         async def audio():
             return await gateway.tts.synthesize(text, voice)
 
-        return accepted(link, build_message(req, name, audio, f"{voice} : {text[:60]}"))
+        return accepted(link, build_message(req, channel, name, audio, f"{voice} : {text[:60]}"))
 
     @app.post("/play", dependencies=[Depends(check_key)])
     async def play(request: Request):
@@ -219,9 +237,9 @@ def create_app(gateway: Gateway) -> FastAPI:
             raise HTTPException(
                 status_code=413, detail=f"fichier trop gros (au plus {limits.max_file_bytes} octets)"
             )
-        link = target(meta)
-        name = sender_name(meta)
-        require_connected(link)
+        link, channel = target(meta)
+        name = sender_name(meta, channel)
+        require_ready(link, channel)
         try:
             pcm = await decode_file(data, limits.max_audio_seconds)
         except AudioError as e:
@@ -231,7 +249,8 @@ def create_app(gateway: Gateway) -> FastAPI:
             return pcm
 
         return accepted(
-            link, build_message(meta, name, audio, f"fichier {_clean(upload.filename or '')[:80] or '?'}")
+            link,
+            build_message(meta, channel, name, audio, f"fichier {_clean(upload.filename or '')[:80] or '?'}"),
         )
 
     @app.get("/health", dependencies=[Depends(check_key)])
@@ -240,8 +259,10 @@ def create_app(gateway: Gateway) -> FastAPI:
             "servers": [
                 {
                     "srs_port": link.srs_port,
-                    "connected": link.conn.connected,
-                    "srs_version": link.conn.server_version,
+                    "connected": link.connected,
+                    "srs_version": link.server_version,
+                    "connections_up": sum(c.connected for c in link.connections),
+                    "connections_total": len(link.connections),
                 }
                 for link in gateway.links.values()
             ]

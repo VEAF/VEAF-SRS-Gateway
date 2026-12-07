@@ -1,17 +1,23 @@
-"""File d'émission d'un serveur SRS : un message à la fois, trames de 40 ms calées sur l'horloge.
+"""Émission vers un serveur SRS : canaux de connexions, file commune par fréquence, trames de 40 ms.
 
-Pourquoi une seule file par serveur, et pas une par fréquence : la passerelle a un seul GUID par serveur,
-et un récepteur SRS a un seul décodeur Opus et un seul tampon de gigue par GUID émetteur
-(`DCS-SR-Client/Audio/Managers/AudioManager.cs`, `_clientsBufferedAudio[OriginalClientGuid]`), qui range
-les trames par numéro de paquet (`JitterBufferProviderInterface.AddSamples`). Deux émissions simultanées
-sur deux fréquences mêleraient l'état Opus chez un pilote réglé sur les deux, et feraient des trous de
-numéros chez un pilote réglé sur une seule. Les messages d'un même serveur passent donc l'un après l'autre,
-ce qui garantit a fortiori que deux messages ne se chevauchent jamais sur une fréquence.
+Règles (docs/API.md, « File d'émission ») :
+
+1. Une connexion SRS (un GUID) n'émet qu'un message à la fois. Un récepteur SRS a un seul décodeur Opus et
+   un seul tampon de gigue par GUID émetteur (`DCS-SR-Client/Audio/Managers/AudioManager.cs`,
+   `_clientsBufferedAudio[OriginalClientGuid]`), rangé par numéro de paquet : deux émissions simultanées
+   d'un même GUID mêleraient le son. Pour parler sur plusieurs fréquences à la fois, un canal a donc
+   plusieurs connexions.
+2. Sur un serveur, une fréquence ne porte qu'une émission de la passerelle à la fois, tous canaux
+   confondus. Un message à plusieurs fréquences attend qu'elles soient toutes libres.
+3. Ordre d'arrivée par fréquence : un message en attente réserve ses fréquences, aucun message arrivé
+   après lui ne le double sur l'une d'elles. Personne ne garde une fréquence en attendant les autres :
+   pas d'interblocage, pas de famine.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ctypes
 import logging
 import uuid
@@ -27,6 +33,12 @@ from .srs_client import NotConnected, SrsConnection
 log = logging.getLogger(__name__)
 
 _MAX_LATE_S = 0.2  # retard toléré avant de recaler l'horloge (le tampon de gigue SRS fait 400 ms)
+_RESCAN_S = 1.0  # nouvel examen de la file même sans événement (connexion revenue, par exemple)
+DISCONNECTED_GRACE_S = 15.0  # un message attend au plus ce temps qu'une connexion de son canal revienne
+
+
+class QueueFull(RuntimeError):
+    """La file de ce canal sur ce serveur a atteint sa borne."""
 
 
 @dataclass
@@ -36,96 +48,170 @@ class Message:
     frequencies_mhz: list[float]
     modulations: list[Modulation]
     coalition: int
-    name: str
+    name: str  # pour les journaux : la connexion garde le nom de son canal
     position: Position | None
     audio: Callable[[], Awaitable[np.ndarray]]
+    channel: str = "missions"
     label: str = ""
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
 
 
-class Transmitter:
-    """Émet les messages d'un serveur SRS dans l'ordre d'arrivée."""
+@dataclass(eq=False)
+class _Job:
+    message: Message
+    freqs: frozenset[int]  # Hz
+    prep: asyncio.Task
+    since: float  # entrée en file (horloge de la boucle)
 
-    def __init__(self, conn: SrsConnection, opus_lib: ctypes.CDLL, settle_s: float = 0.3):
-        self.conn = conn
+
+class ServerTransmitter:
+    """Ordonnance et émet les messages d'un serveur SRS sur les connexions de ses canaux."""
+
+    def __init__(
+        self,
+        label: str,
+        channels: dict[str, list[SrsConnection]],
+        opus_lib: ctypes.CDLL,
+        settle_s: float = 0.3,
+        max_queue: int = 20,
+    ):
+        if not channels or any(not conns for conns in channels.values()):
+            raise ValueError("chaque canal a au moins une connexion")
+        self.label = label
+        self.channels = channels
         self.opus_lib = opus_lib
         self.settle_s = settle_s  # laisse le RADIO_UPDATE atteindre les pilotes avant la voix
-        self._queue: asyncio.Queue[tuple[Message, asyncio.Task]] = asyncio.Queue()
-        self._pending = 0  # messages en file + celui en cours
+        self.max_queue = max_queue
+        self._waiting: list[_Job] = []
+        self._active: dict[_Job, SrsConnection] = {}
+        self._busy_conns: set[SrsConnection] = set()
+        self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
+        self._runs: set[asyncio.Task] = set()
         self.sent_frames = 0
 
-    @property
-    def pending(self) -> int:
-        return self._pending
+    # ------------------------------------------------------------------ état
+
+    def pending(self, channel: str | None = None) -> int:
+        """Messages en attente ou en cours, pour un canal ou pour tout le serveur."""
+        jobs = [*self._waiting, *self._active]
+        return sum(1 for j in jobs if channel is None or j.message.channel == channel)
+
+    def connected(self, channel: str) -> bool:
+        return any(c.connected for c in self.channels[channel])
+
+    # ------------------------------------------------------------------ cycle de vie
 
     def start(self) -> None:
         if self._task is None:
-            self._task = asyncio.create_task(self._worker(), name=f"tx-{self.conn.label}")
+            self._task = asyncio.create_task(self._dispatcher(), name=f"tx-{self.label}")
 
     async def close(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
-            await asyncio.gather(self._task, return_exceptions=True)
-            self._task = None
-        while not self._queue.empty():
-            _, prep = self._queue.get_nowait()
-            prep.cancel()
+        tasks = [t for t in (self._task, *self._runs) if t is not None]
+        for t in tasks:
+            t.cancel()
+        for job in self._waiting:
+            job.prep.cancel()
+        await asyncio.gather(*tasks, *(j.prep for j in self._waiting), return_exceptions=True)
+        self._task = None
+        self._waiting.clear()
+
+    # ------------------------------------------------------------------ file
 
     def submit(self, message: Message) -> int:
-        """Met le message en file et rend le nombre de messages devant lui.
+        """Met le message en file ; rend le nombre de messages devant lui sur au moins une de ses fréquences.
 
-        L'audio est préparé tout de suite (la synthèse avance pendant que le message précédent passe).
+        L'audio est préparé tout de suite : la synthèse avance pendant que d'autres messages passent.
+        Lève `QueueFull` si le canal a déjà `max_queue` messages sur ce serveur, `KeyError` si le canal
+        est inconnu.
         """
-        ahead = self._pending
+        if message.channel not in self.channels:
+            raise KeyError(message.channel)
+        if self.pending(message.channel) >= self.max_queue:
+            raise QueueFull(f"file du canal {message.channel} pleine sur {self.label}")
+        freqs = frozenset(int(mhz_to_hz(f)) for f in message.frequencies_mhz)
+        ahead = sum(1 for j in [*self._active, *self._waiting] if j.freqs & freqs)
         prep = asyncio.create_task(message.audio(), name=f"prep-{message.id}")
-        self._pending += 1
-        self._queue.put_nowait((message, prep))
+        prep.add_done_callback(lambda _t: self._wake.set())
+        self._waiting.append(_Job(message, freqs, prep, asyncio.get_running_loop().time()))
+        self._wake.set()
         return ahead
 
-    async def _worker(self) -> None:
+    async def _dispatcher(self) -> None:
         while True:
-            message, prep = await self._queue.get()
-            try:
-                await self._transmit(message, prep)
-            except asyncio.CancelledError:
-                prep.cancel()
-                raise
-            except NotConnected as e:
-                log.warning("Message %s abandonné : %s", message.id, e)
-            except Exception:
-                log.exception("Message %s abandonné sur erreur", message.id)
-            finally:
-                self._pending -= 1
-                if self.conn.connected:
-                    try:
-                        await self.conn.reset_state()
-                    except (OSError, NotConnected) as e:
-                        log.debug("Retour au repos impossible : %s", e)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._wake.wait(), _RESCAN_S)
+            self._wake.clear()
+            self._dispatch()
 
-    async def _transmit(self, message: Message, prep: asyncio.Task) -> None:
-        pcm = await prep
+    def _dispatch(self) -> None:
+        busy = frozenset().union(*(j.freqs for j in self._active))
+        reserved: set[int] = set()
+        now = asyncio.get_running_loop().time()
+        for job in list(self._waiting):
+            msg = job.message
+            if job.prep.done() and (job.prep.cancelled() or job.prep.exception() is not None):
+                self._waiting.remove(job)
+                err = "annulée" if job.prep.cancelled() else repr(job.prep.exception())
+                log.error("Message %s abandonné : préparation de l'audio en échec (%s)", msg.id, err)
+                continue
+            if not self.connected(msg.channel) and now - job.since > DISCONNECTED_GRACE_S:
+                self._waiting.remove(job)
+                job.prep.cancel()
+                log.warning(
+                    "Message %s abandonné : canal %s non connecté à %s", msg.id, msg.channel, self.label
+                )
+                continue
+            blocked = bool(job.freqs & (busy | reserved)) or not job.prep.done()
+            conn = None if blocked else self._free_connection(msg.channel)
+            if conn is None:
+                reserved |= job.freqs  # personne ne le double sur ses fréquences
+                continue
+            self._waiting.remove(job)
+            self._active[job] = conn
+            self._busy_conns.add(conn)
+            busy |= job.freqs
+            run = asyncio.create_task(self._run(job, conn), name=f"run-{msg.id}")
+            self._runs.add(run)
+            run.add_done_callback(self._runs.discard)
+
+    def _free_connection(self, channel: str) -> SrsConnection | None:
+        return next((c for c in self.channels[channel] if c.connected and c not in self._busy_conns), None)
+
+    # ------------------------------------------------------------------ émission
+
+    async def _run(self, job: _Job, conn: SrsConnection) -> None:
+        try:
+            await self._transmit(job.message, job.prep.result(), conn)
+        except NotConnected as e:
+            log.warning("Message %s interrompu : %s", job.message.id, e)
+        except Exception:
+            log.exception("Message %s interrompu sur erreur", job.message.id)
+        finally:
+            try:
+                if conn.connected:
+                    await conn.reset_state()
+            except Exception as e:  # jamais au point de garder la fréquence et la connexion occupées
+                log.debug("Retour au repos impossible : %s", e)
+            finally:
+                del self._active[job]
+                self._busy_conns.discard(conn)
+                self._wake.set()
+
+    async def _transmit(self, message: Message, pcm: np.ndarray, conn: SrsConnection) -> None:
         if not len(pcm):
             log.warning("Message %s vide, rien à émettre", message.id)
             return
-        frames = encode_pcm(self.opus_lib, pcm)
-        if not self.conn.connected:
-            raise NotConnected(f"{self.conn.label} : pas connecté")
+        frames = await asyncio.to_thread(encode_pcm, self.opus_lib, pcm)
         freqs_hz = [mhz_to_hz(f) for f in message.frequencies_mhz]
         mods = [int(m) for m in message.modulations]
-        await self.conn.set_state(
-            message.name, message.coalition, freqs_hz[0], message.modulations[0], message.position
-        )
+        await conn.set_state(message.coalition, freqs_hz[0], message.modulations[0], message.position)
         await asyncio.sleep(self.settle_s)
         log.info(
-            "Émission %s sur %s (%s) : %d trames, %.1f s, « %s »",
-            message.id,
-            self.conn.label,
-            ", ".join(f"{f:g}" for f in message.frequencies_mhz),
-            len(frames),
-            len(frames) * FRAME_MS / 1000,
-            message.label,
-        )
+            "Émission %s par « %s » sur %s (%s), coalition %d, émetteur « %s » : %d trames, %.1f s, %s",
+            message.id, conn.name, self.label, ", ".join(f"{f:g}" for f in message.frequencies_mhz),
+            message.coalition, message.name, len(frames), len(frames) * FRAME_MS / 1000, message.label,
+        )  # fmt: skip
         loop = asyncio.get_running_loop()
         start = loop.time()
         period = FRAME_MS / 1000
@@ -137,5 +223,5 @@ class Transmitter:
             elif delay < -_MAX_LATE_S:
                 # Boucle bloquée longtemps : on repart de maintenant plutôt que d'envoyer une rafale.
                 start = loop.time() - i * period
-            self.conn.send_voice(frame, freqs_hz, mods)
+            conn.send_voice(frame, freqs_hz, mods)
             self.sent_frames += 1

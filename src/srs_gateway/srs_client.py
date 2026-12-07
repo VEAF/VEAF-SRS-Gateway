@@ -46,6 +46,7 @@ class Timing:
     full_update_interval_s: float = CLIENT_UPDATE_INTERVAL_S - 30.0
     udp_ping_interval_s: float = UDP_PING_INTERVAL_S
     udp_handshake_retry_s: float = 1.0
+    sync_retry_s: float = 2.0  # réponse SYNC absente : nouvel envoi
     udp_timeout_s: float = UDP_TIMEOUT_S
     backoff_initial_s: float = 1.0
     backoff_max_s: float = 60.0
@@ -125,7 +126,7 @@ class SrsConnection:
             except asyncio.CancelledError:
                 raise
             except (OSError, ProtocolError, TimeoutError, NotConnected) as e:
-                log.warning("[%s] connexion perdue : %s", self.label, e or type(e).__name__)
+                log.warning("[%s] connexion perdue : %s", self.label, str(e) or type(e).__name__)
             except Exception:
                 log.exception("[%s] erreur inattendue dans la connexion", self.label)
             finally:
@@ -152,11 +153,27 @@ class SrsConnection:
         reader, self._writer = await asyncio.wait_for(
             asyncio.open_connection(self.host, self.port, limit=8 * 1024 * 1024), t.connect_timeout_s
         )
+        log.debug("[%s] TCP ouvert", self.label)
         self._state = self._idle_state()
         await self._send(MsgType.SYNC, self._state)
         # Attendre la réponse SYNC du serveur avant la mise en route UDP.
+        # SRS 2.4.1.0 perd parfois cette réponse quand plusieurs clients se présentent au même instant
+        # (`ServerSettingsStore.ToDictionary()` lève « Collection was modified » dans
+        # `HandleRadioClientsSync`, avant l'envoi) : on renvoie alors le SYNC, que le serveur accepte.
+        deadline = time.monotonic() + t.connect_timeout_s
+        resend_at = time.monotonic() + t.sync_retry_s
         while True:
-            line = await asyncio.wait_for(reader.readline(), t.connect_timeout_s)
+            now = time.monotonic()
+            if now >= deadline:
+                raise NotConnected("pas de réponse SYNC du serveur")
+            if now >= resend_at:
+                log.debug("[%s] pas de réponse SYNC, nouvel envoi", self.label)
+                await self._send(MsgType.SYNC, self._state)
+                resend_at = now + t.sync_retry_s
+            try:
+                line = await asyncio.wait_for(reader.readline(), min(deadline, resend_at) - now)
+            except TimeoutError:
+                continue
             if not line:
                 raise NotConnected("fermé avant la réponse SYNC")
             msg = decode_message(line)
@@ -164,6 +181,7 @@ class SrsConnection:
                 raise NotConnected(f"version refusée par le serveur ({msg.get('Version')})")
             if msg["MsgType"] == MsgType.SYNC:
                 self.server_version = msg.get("Version")
+                log.debug("[%s] réponse SYNC reçue", self.label)
                 break
         self._tcp_ok = True
         loop = asyncio.get_running_loop()
@@ -189,11 +207,12 @@ class SrsConnection:
     # ------------------------------------------------------------------ TCP
 
     async def _send(self, msg_type: MsgType, client: dict | None = None) -> None:
-        if self._writer is None:
-            raise NotConnected(f"{self.label} : pas de connexion TCP")
         async with self._write_lock:
-            self._writer.write(encode_message(msg_type, client))
-            await self._writer.drain()
+            writer = self._writer  # relu sous le verrou : la connexion a pu tomber pendant l'attente
+            if writer is None or writer.is_closing():
+                raise NotConnected(f"{self.label} : pas de connexion TCP")
+            writer.write(encode_message(msg_type, client))
+            await writer.drain()
 
     async def _read_loop(self, reader: asyncio.StreamReader) -> None:
         while line := await reader.readline():
@@ -218,18 +237,17 @@ class SrsConnection:
 
     async def set_state(
         self,
-        name: str,
         coalition: int,
         freq_hz: float | None = None,
         modulation: Modulation = Modulation.AM,
         position: Position | None = None,
     ) -> None:
-        """Annonce nom, coalition, position et radio : les pilotes voient l'émetteur sous ce nom."""
-        self._state = client_state(self.guid, name, coalition, freq_hz, modulation, position)
+        """Annonce coalition, position et radio d'émission. Le nom reste celui de la connexion (son canal)."""
+        self._state = client_state(self.guid, self.name, coalition, freq_hz, modulation, position)
         await self._send(MsgType.RADIO_UPDATE, self._state)
 
     async def reset_state(self) -> None:
-        """Revient à l'état de repos : nom de la passerelle, coalition 0, radios coupées."""
+        """Revient à l'état de repos : coalition 0, sans position, radios coupées."""
         self._state = self._idle_state()
         await self._send(MsgType.RADIO_UPDATE, self._state)
 

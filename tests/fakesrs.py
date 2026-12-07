@@ -32,6 +32,7 @@ class FakeSrsServer:
     voice: list[Received] = field(default_factory=list)
     udp_pings: int = 0
     connections: int = 0
+    ignore_syncs: int = 0  # nombre de SYNC laissés sans réponse, comme SRS 2.4.1.0 en concurrence
 
     def __post_init__(self):
         self._server: asyncio.base_events.Server | None = None
@@ -87,6 +88,9 @@ class FakeSrsServer:
                 msg = json.loads(line)
                 self.messages.append(msg)
                 if msg["MsgType"] == MsgType.SYNC:
+                    if self.ignore_syncs > 0:
+                        self.ignore_syncs -= 1
+                        continue
                     if self.version_mismatch:
                         reply = {"MsgType": int(MsgType.VERSION_MISMATCH), "Version": self.version}
                     else:

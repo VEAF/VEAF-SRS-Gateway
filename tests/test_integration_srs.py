@@ -18,10 +18,10 @@ from pathlib import Path
 import httpx
 import numpy as np
 import pytest
-from conftest import FAST, tone
+from conftest import tone
 
 from srs_gateway.api import create_app
-from srs_gateway.config import ServerConfig, Settings
+from srs_gateway.config import ChannelConfig, ServerConfig, Settings
 from srs_gateway.gateway import Gateway
 from srs_gateway.opus import Decoder
 from srs_gateway.protocol import (
@@ -34,6 +34,7 @@ from srs_gateway.protocol import (
     encode_message,
     short_guid,
 )
+from srs_gateway.srs_client import Timing
 from srs_gateway.tts import TtsEngine
 
 pytestmark = pytest.mark.integration
@@ -42,6 +43,16 @@ SRS_EXE = os.environ.get("SRS_SERVER_EXE")
 PORT = int(os.environ.get("SRS_TEST_PORT", "5998"))
 KEY = "cle-integration-0123456789"
 VOICES_DIR = Path(os.environ.get("SRS_GATEWAY_VOICES_DIR", "voices"))
+# Plus lâche que FAST : un vrai serveur qui démarre met plus de 2 s à répondre à quatre connexions.
+TIMING = Timing(
+    connect_timeout_s=10.0,
+    tcp_ping_interval_s=1.0,
+    full_update_interval_s=3.0,
+    udp_ping_interval_s=1.0,
+    udp_timeout_s=5.0,
+    backoff_initial_s=0.2,
+    backoff_max_s=1.0,
+)
 
 if not SRS_EXE or not Path(SRS_EXE).is_file():
     pytest.skip("SRS_SERVER_EXE absent : test d'intégration sauté", allow_module_level=True)
@@ -58,12 +69,14 @@ def srs_server(tmp_path_factory):
     if port_open(PORT):
         pytest.skip(f"port {PORT} déjà pris")
     workdir = tmp_path_factory.mktemp("srs")
+    # Sans UPnP : le serveur de test ne demande rien au routeur (et démarre sans 10 à 20 s d'attente).
+    (workdir / "server.cfg").write_text("[Server Settings]\nUPNP_ENABLED=false\n", encoding="utf-8")
     proc = subprocess.Popen(
         [SRS_EXE, "-p", str(PORT), "--serverBindIP", "127.0.0.1", "--coalitionSecurity", "true",
          "--testFrequencies", "108.0"],
         cwd=workdir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )  # fmt: skip
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + 60
     while not port_open(PORT):
         if proc.poll() is not None or time.monotonic() > deadline:
             proc.kill()
@@ -137,14 +150,19 @@ class ToneTts:
 
 @pytest.fixture
 async def stack(srs_server, opus_lib, tmp_path):
-    settings = Settings(api_key=KEY, servers=[ServerConfig(srs_server, "127.0.0.1")])
+    settings = Settings(
+        api_key=KEY,
+        servers=[ServerConfig(srs_server, "127.0.0.1")],
+        channels=[ChannelConfig("missions", "VEAF Missions", 3), ChannelConfig("atc", "VEAF ATC", 1)],
+    )
     if (VOICES_DIR / "en_GB-cori-medium.onnx").is_file():
         tts = TtsEngine(VOICES_DIR, ["en_GB-cori-medium", "fr_FR-siwis-medium"], "en_GB-cori-medium", 1, None)
     else:
         tts = ToneTts()
-    gateway = Gateway(settings, tts, opus_lib, timing=FAST)
+    gateway = Gateway(settings, tts, opus_lib, timing=TIMING)
     await gateway.start()
-    await gateway.links[srs_server].conn.wait_connected(10)
+    for conn in gateway.links[srs_server].connections:
+        await conn.wait_connected(10)
     blue = Receiver("Test bleu", 2, [251.0, 124.0])
     red = Receiver("Test rouge", 1, [251.0])
     await blue.connect(srs_server)
@@ -159,16 +177,28 @@ async def stack(srs_server, opus_lib, tmp_path):
 
 async def wait_idle(gateway, port):
     async with asyncio.timeout(60):
-        while gateway.links[port].transmitter.pending:
+        while gateway.links[port].transmitter.pending():
             await asyncio.sleep(0.05)
     await asyncio.sleep(0.5)  # derniers paquets en vol
 
 
+def contiguous(numbers: list[int]) -> bool:
+    return numbers == list(range(numbers[0], numbers[0] + len(numbers)))
+
+
+def missing(numbers: list[int]) -> list[int]:
+    return sorted(set(range(numbers[0], numbers[-1] + 1)) - set(numbers))
+
+
+H = {"X-API-Key": KEY}
+
+
 async def test_say_heard_by_same_coalition_only(stack, opus_lib):
     client, gateway, blue, red, port = stack
-    H = {"X-API-Key": KEY}
     r = await client.get("/health", headers=H)
-    assert r.json()["servers"] == [{"srs_port": port, "connected": True, "srs_version": "2.4.1.0"}]
+    health = r.json()["servers"][0]
+    assert health["connected"] is True and health["srs_version"] == "2.4.1.0"
+    assert health["connections_up"] == health["connections_total"] == 4
 
     body = {"srs_port": port, "frequencies": [251.0], "modulations": ["AM"], "coalition": 2,
             "name": "ATIS Integration",
@@ -177,33 +207,51 @@ async def test_say_heard_by_same_coalition_only(stack, opus_lib):
     assert r.status_code == 202, r.text
     await wait_idle(gateway, port)
 
-    gw_guid = gateway.links[port].conn.guid
-    heard = [p for p in blue.packets if p.sender_guid == gw_guid]
+    guids = {c.guid for c in gateway.links[port].connections}
+    heard = [p for p in blue.packets if p.sender_guid in guids]
     sent = gateway.links[port].transmitter.sent_frames
     assert sent > 25 and len(heard) == sent, (len(heard), sent)
-    assert not [p for p in red.packets if p.sender_guid == gw_guid]  # sécurité par coalition
-    assert "ATIS Integration" in blue.names_seen
-    assert blue.directory[gw_guid]["Name"] == "VEAF Passerelle"  # revenu au repos
+    assert len({p.sender_guid for p in heard}) == 1
+    assert not [p for p in red.packets if p.sender_guid in guids]  # sécurité par coalition
+    sender = heard[0].sender_guid
+    assert blue.directory[sender]["Name"].startswith("VEAF Missions ")
+    assert "ATIS Integration" not in blue.names_seen  # `name` ne renomme pas la connexion
+    assert blue.directory[sender]["Coalition"] == 0  # revenu au repos
     numbers = [p.packet_number for p in heard]
-    assert numbers == list(range(numbers[0], numbers[0] + len(numbers)))
+    assert contiguous(numbers), missing(numbers)
     dec = Decoder(opus_lib)
     pcm = np.concatenate([dec.decode(p.audio) for p in heard])
     assert np.sqrt(np.mean(pcm.astype(np.float64) ** 2)) > 300
 
 
-async def test_two_frequencies_do_not_interleave(stack):
+async def test_parallel_frequencies_and_shared_frequency_in_series(stack):
+    """251 et 124 partent en même temps ; un message du canal atc sur 251 attend la fin de celui de 251."""
     client, gateway, blue, red, port = stack
-    H = {"X-API-Key": KEY}
-    gw_guid = gateway.links[port].conn.guid
+    guids = {c.guid for c in gateway.links[port].connections}
     start = len(blue.packets)
-    messages = ((251.0, "First message on two five one."), (124.0, "Second message on one two four."))
-    for freq, text in messages:
-        body = {"srs_port": port, "frequencies": [freq], "coalition": 2, "text": text}
+    requests = (
+        (251.0, "missions", "First message on two five one."),
+        (124.0, "missions", "Second message on one two four."),
+        (251.0, "atc", "Tower message on two five one."),
+    )
+    for freq, channel, text in requests:
+        body = {"srs_port": port, "frequencies": [freq], "coalition": 2, "text": text, "channel": channel}
         assert (await client.post("/say", json=body, headers=H)).status_code == 202
     await wait_idle(gateway, port)
-    heard = [p for p in blue.packets[start:] if p.sender_guid == gw_guid]
-    freqs = [p.frequencies[0] for p in heard]
-    switch = freqs.index(124e6)
-    assert set(freqs[:switch]) == {251e6} and set(freqs[switch:]) == {124e6}
-    numbers = [p.packet_number for p in heard]
-    assert numbers == sorted(numbers) and len(set(numbers)) == len(numbers)
+    heard = [p for p in blue.packets[start:] if p.sender_guid in guids]
+    senders = {}
+    for p in heard:
+        senders.setdefault(p.sender_guid, []).append(p)
+    assert len(senders) == 3
+    for packets in senders.values():
+        assert len({p.frequencies for p in packets}) == 1  # un émetteur, une fréquence
+        assert contiguous([p.packet_number for p in packets])
+    # Ordre de réception chez le pilote : les deux émissions sur 251 ne se mêlent pas.
+    on_251 = [p.sender_guid for p in heard if p.frequencies == (251e6,)]
+    first = on_251[0]
+    switch = next(i for i, g in enumerate(on_251) if g != first)
+    assert set(on_251[:switch]) == {first} and first not in on_251[switch:]
+    # Et 124 a parlé pendant le premier message sur 251.
+    index_124 = [i for i, p in enumerate(heard) if p.frequencies == (124e6,)]
+    index_251_first = [i for i, p in enumerate(heard) if p.sender_guid == first]
+    assert index_124[0] < index_251_first[-1]

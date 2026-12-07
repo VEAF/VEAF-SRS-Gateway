@@ -15,6 +15,7 @@ DEFAULT_VOICE = "en_GB-cori-medium"
 MIN_KEY_LENGTH = 16
 
 _VOICE_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
+_CHANNEL_ID = re.compile(r"^[a-z0-9_-]{1,32}$")
 
 
 class ConfigError(ValueError):
@@ -28,19 +29,33 @@ class ServerConfig:
 
 
 @dataclass(frozen=True)
+class ChannelConfig:
+    """Canal d'émission : un nom SRS et un nombre de connexions, sur chaque serveur SRS."""
+
+    id: str
+    name: str
+    connections: int = 1
+
+
+DEFAULT_CHANNEL = ChannelConfig("missions", "VEAF Missions", 3)
+
+
+@dataclass(frozen=True)
 class Limits:
     max_text_chars: int = 1000
     max_file_bytes: int = 10 * 1024 * 1024
     max_frequencies: int = 10
     max_name_chars: int = 64
     max_audio_seconds: float = 180.0
+    max_queue: int = 20  # messages en attente ou en cours, par canal et par serveur ; au-delà : 429
 
 
 @dataclass(frozen=True)
 class Settings:
     api_key: str
     servers: list[ServerConfig]
-    name: str = "VEAF Passerelle"
+    channels: list[ChannelConfig] = field(default_factory=lambda: [DEFAULT_CHANNEL])
+    default_channel: str = DEFAULT_CHANNEL.id
     listen_host: str = "0.0.0.0"
     listen_port: int = 8080
     voices_dir: Path = Path("voices")
@@ -77,6 +92,18 @@ def _read_api_key(gateway: dict, base: Path) -> str:
 def _positive_int(value, what: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         raise ConfigError(f"{what} doit être un entier positif")
+    return value
+
+
+def _positive_number(value, what: str) -> float:
+    if not isinstance(value, int | float) or isinstance(value, bool) or not 0 < value < float("inf"):
+        raise ConfigError(f"{what} doit être un nombre positif")
+    return float(value)
+
+
+def _non_negative_int(value, what: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ConfigError(f"{what} doit être un entier positif ou nul")
     return value
 
 
@@ -131,18 +158,41 @@ def load_settings(path: Path | None = None) -> Settings:
         max_name_chars=_positive_int(
             limits_raw.get("max_name_chars", Limits.max_name_chars), "max_name_chars"
         ),
-        max_audio_seconds=float(limits_raw.get("max_audio_seconds", Limits.max_audio_seconds)),
+        max_audio_seconds=_positive_number(
+            limits_raw.get("max_audio_seconds", Limits.max_audio_seconds), "max_audio_seconds"
+        ),
+        max_queue=_positive_int(limits_raw.get("max_queue", Limits.max_queue), "max_queue"),
     )
+
+    channels = []
+    for c in raw.get("channels", []):
+        cid, cname = c.get("id"), c.get("name")
+        if not isinstance(cid, str) or not _CHANNEL_ID.match(cid):
+            raise ConfigError(f"identifiant de canal invalide : {cid!r}")
+        if not isinstance(cname, str) or not cname.strip() or len(cname) > 60:
+            raise ConfigError(f"canal {cid} : nom SRS manquant ou trop long")
+        connections = _positive_int(c.get("connections", 1), f"channels.{cid}.connections")
+        channels.append(ChannelConfig(cid, cname.strip(), connections))
+    if not channels:
+        channels = [DEFAULT_CHANNEL]
+    if len({c.id for c in channels}) != len(channels):
+        raise ConfigError("deux canaux ont le même identifiant")
+    default_channel = gateway.get("default_channel") or (
+        DEFAULT_CHANNEL.id if any(c.id == DEFAULT_CHANNEL.id for c in channels) else channels[0].id
+    )
+    if default_channel not in {c.id for c in channels}:
+        raise ConfigError(f"canal par défaut inconnu : {default_channel}")
 
     return Settings(
         api_key=_read_api_key(gateway, base),
         servers=servers,
-        name=str(gateway.get("name", "VEAF Passerelle")),
+        channels=channels,
+        default_channel=default_channel,
         listen_host=str(gateway.get("listen_host", "0.0.0.0")),
         listen_port=_positive_int(gateway.get("listen_port", 8080), "listen_port"),
         voices_dir=rel(tts.get("voices_dir"), Path("voices")),
         cache_dir=rel(tts.get("cache_dir"), Path("cache")),
-        cache_max_mb=int(tts.get("cache_max_mb", 200)),
+        cache_max_mb=_non_negative_int(tts.get("cache_max_mb", 200), "tts.cache_max_mb"),
         default_voice=default_voice,
         allowed_voices=allowed,
         tts_threads=_positive_int(tts.get("threads", 1), "tts.threads"),

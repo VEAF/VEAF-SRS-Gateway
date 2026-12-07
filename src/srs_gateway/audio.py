@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import math
 import shutil
 from functools import lru_cache
@@ -83,6 +84,12 @@ def sniff_format(data: bytes) -> str:
     raise AudioError("format non reconnu : seuls MP3 et OGG sont acceptés")
 
 
+def _kill(proc: asyncio.subprocess.Process) -> None:
+    if proc.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+
+
 def ffmpeg_path() -> str | None:
     return shutil.which("ffmpeg")
 
@@ -120,9 +127,12 @@ async def decode_file(data: bytes, max_seconds: float, timeout_s: float = 30.0) 
     try:
         out, err = await asyncio.wait_for(proc.communicate(data), timeout_s)
     except TimeoutError:
-        proc.kill()
+        _kill(proc)
         await proc.wait()
         raise AudioError("décodage trop long") from None
+    except BaseException:  # annulation (arrêt du service, client parti) : pas de ffmpeg orphelin
+        _kill(proc)
+        raise
     if proc.returncode != 0 or len(out) < 2:
         detail = err.decode("utf-8", "replace").strip().splitlines()[-1:] or ["aucun son"]
         raise AudioError(f"fichier {fmt} illisible : {detail[0][:200]}")

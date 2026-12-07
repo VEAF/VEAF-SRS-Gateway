@@ -145,10 +145,13 @@ class TtsEngine:
     async def synthesize(self, text: str, voice: str) -> np.ndarray:
         """Texte → PCM int16 16 kHz mono, depuis le cache si possible."""
         key = PcmCache.key(voice, text)
-        if self.cache is not None and (pcm := self.cache.get(key)) is not None:
+        loop = asyncio.get_running_loop()
+        if (
+            self.cache is not None
+            and (pcm := await loop.run_in_executor(None, self.cache.get, key)) is not None
+        ):
             log.debug("Cache TTS : %s", key[:12])
             return pcm
-        loop = asyncio.get_running_loop()
         pcm = await loop.run_in_executor(self._executor, self._synthesize_blocking, text, voice)
         if self.cache is not None and len(pcm):
             await loop.run_in_executor(None, self.cache.put, key, pcm)

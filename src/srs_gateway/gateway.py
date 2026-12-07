@@ -1,4 +1,4 @@
-"""Assemblage : une connexion SRS et une file d'émission par serveur configuré."""
+"""Assemblage : pour chaque serveur SRS, les connexions de chaque canal et leur file d'émission."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import numpy as np
 
 from .config import Settings
 from .srs_client import SrsConnection, Timing
-from .transmitter import Transmitter
+from .transmitter import ServerTransmitter
 
 log = logging.getLogger(__name__)
 
@@ -30,8 +30,26 @@ class Speaker(Protocol):
 @dataclass
 class ServerLink:
     srs_port: int
-    conn: SrsConnection
-    transmitter: Transmitter
+    channels: dict[str, list[SrsConnection]]
+    transmitter: ServerTransmitter
+
+    @property
+    def connections(self) -> list[SrsConnection]:
+        return [c for conns in self.channels.values() for c in conns]
+
+    @property
+    def connected(self) -> bool:
+        """Utilisable : chaque canal a au moins une connexion prête."""
+        return all(any(c.connected for c in conns) for conns in self.channels.values())
+
+    @property
+    def server_version(self) -> str | None:
+        return next((c.server_version for c in self.connections if c.server_version), None)
+
+
+def connection_names(name: str, count: int) -> list[str]:
+    """« VEAF Missions » seul, ou « VEAF Missions 1 », « VEAF Missions 2 »… s'il y a plusieurs connexions."""
+    return [name] if count == 1 else [f"{name} {i}" for i in range(1, count + 1)]
 
 
 class Gateway:
@@ -47,16 +65,30 @@ class Gateway:
         self.tts = tts
         self.links: dict[int, ServerLink] = {}
         for s in settings.servers:
-            conn = SrsConnection(s.host, s.srs_port, settings.name, timing)
-            self.links[s.srs_port] = ServerLink(s.srs_port, conn, Transmitter(conn, opus_lib, settle_s))
+            channels = {
+                ch.id: [
+                    SrsConnection(s.host, s.srs_port, n, timing)
+                    for n in connection_names(ch.name, ch.connections)
+                ]
+                for ch in settings.channels
+            }
+            tx = ServerTransmitter(
+                f"{s.host}:{s.srs_port}", channels, opus_lib, settle_s, settings.limits.max_queue
+            )
+            self.links[s.srs_port] = ServerLink(s.srs_port, channels, tx)
 
     async def start(self) -> None:
         for link in self.links.values():
-            link.conn.start()
+            for conn in link.connections:
+                conn.start()
             link.transmitter.start()
-        log.info("Passerelle « %s » : %d serveur(s) SRS", self.settings.name, len(self.links))
+        log.info(
+            "Passerelle : %d serveur(s) SRS, canaux %s",
+            len(self.links),
+            ", ".join(f"{c.id} ({c.connections})" for c in self.settings.channels),
+        )
 
     async def close(self) -> None:
         await asyncio.gather(*(link.transmitter.close() for link in self.links.values()))
-        await asyncio.gather(*(link.conn.close() for link in self.links.values()))
+        await asyncio.gather(*(c.close() for link in self.links.values() for c in link.connections))
         self.tts.close()

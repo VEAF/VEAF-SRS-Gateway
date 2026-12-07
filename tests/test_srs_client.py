@@ -83,6 +83,17 @@ async def test_backoff_while_server_down():
     await c.close()
 
 
+async def test_lost_sync_reply_is_resent(fake_srs):
+    """SRS 2.4.1.0 perd parfois la réponse SYNC (connexions simultanées) : le SYNC repart, même connexion."""
+    fake_srs.ignore_syncs = 2
+    c = SrsConnection(fake_srs.host, fake_srs.port, "x", FAST)
+    c.start()
+    await c.wait_connected(2)
+    assert len(fake_srs.of_type(MsgType.SYNC)) == 3
+    assert fake_srs.connections == 1
+    await c.close()
+
+
 async def test_version_mismatch_is_not_connected():
     from fakesrs import FakeSrsServer
 
@@ -97,19 +108,18 @@ async def test_version_mismatch_is_not_connected():
 
 async def test_set_state_and_reset(conn, fake_srs):
     await conn.wait_connected(2)
-    await conn.set_state("ATIS Kobuleti", 2, 251e6, Modulation.FM, Position(41.9, 41.8, 18))
-    await fake_srs.wait_for(lambda: any(m["Client"]["Name"] == "ATIS Kobuleti" for m in fake_srs.of_type(3)))
-    update = next(m for m in fake_srs.of_type(MsgType.RADIO_UPDATE) if m["Client"]["Name"] == "ATIS Kobuleti")
+    await conn.set_state(2, 251e6, Modulation.FM, Position(41.9, 41.8, 18))
+    await fake_srs.wait_for(lambda: any(m["Client"]["Coalition"] == 2 for m in fake_srs.of_type(3)))
+    update = next(m for m in fake_srs.of_type(MsgType.RADIO_UPDATE) if m["Client"]["Coalition"] == 2)
     client = update["Client"]
-    assert client["Coalition"] == 2
+    assert client["Name"] == "VEAF Passerelle"  # le nom reste celui de la connexion
     assert client["LatLngPosition"] == {"lat": 41.9, "lng": 41.8, "alt": 18}
     assert client["RadioInfo"]["radios"][1]["freq"] == 251e6
     assert client["RadioInfo"]["radios"][1]["modulation"] == Modulation.FM
     await conn.reset_state()
-    await fake_srs.wait_for(
-        lambda: fake_srs.of_type(MsgType.RADIO_UPDATE)[-1]["Client"]["Name"] == "VEAF Passerelle"
-    )
-    assert fake_srs.of_type(MsgType.RADIO_UPDATE)[-1]["Client"]["Coalition"] == 0
+    await fake_srs.wait_for(lambda: fake_srs.of_type(MsgType.RADIO_UPDATE)[-1]["Client"]["Coalition"] == 0)
+    last = fake_srs.of_type(MsgType.RADIO_UPDATE)[-1]["Client"]
+    assert all(r["modulation"] == Modulation.DISABLED for r in last["RadioInfo"]["radios"])
 
 
 async def test_send_voice_requires_connection(fake_srs):

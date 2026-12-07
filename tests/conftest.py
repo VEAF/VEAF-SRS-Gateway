@@ -21,6 +21,7 @@ FAST = Timing(
     full_update_interval_s=0.5,
     udp_ping_interval_s=0.2,
     udp_handshake_retry_s=0.05,
+    sync_retry_s=0.1,
     udp_timeout_s=0.6,
     backoff_initial_s=0.05,
     backoff_max_s=0.2,
