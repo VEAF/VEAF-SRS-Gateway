@@ -1,0 +1,403 @@
+"""Règle « parler radio » : le texte tel qu'un opérateur le dirait à la radio, juste avant Piper.
+
+Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), conforme à SERA.14035,
+https://www.sia.aviation-civile.gouv.fr/pub/media/reglementation/file/p/h/phraseo_chap01_2017.pdf
+
+- Un nombre est soit une quantité, soit un numéro (décision de David du 2026-12-07) :
+  - une quantité se dit en mots : « 10 minutes » → « dix minutes », « 2345 pieds » → « deux mille
+    trois cent quarante-cinq pieds » ;
+  - un numéro (coordonnée, fréquence, cap, QNH, transpondeur, indicatif, code) se dit chiffre par
+    chiffre : 1 se dit « unité » (§1-C1), le zéro de tête se dit, la virgule se dit « décimale »
+    (§1-C1, §1-F).
+  Le mot autour du nombre décide (`RadioSpeech._integer`) ; un niveau de vol suit le manuel §1-E.
+- Fréquences : décimales sans les zéros de fin, au moins une (§1-F : 118.000 → « unité unité huit
+  décimale zéro », 118.050 → « … décimale zéro cinq »).
+- Coordonnées : tout chiffre par chiffre, zéros de tête compris, décimales toutes dites (décision de
+  David du 2026-12-07) : N30°33.345 → « Nord trois zéro degrés trois trois minutes décimale trois
+  quatre cinq ». Dites lentement, pour laisser au pilote le temps de noter : un silence entre deux
+  symboles, un plus long entre deux groupes (hémisphère, degrés, minutes, décimales, secondes), un plus
+  long encore entre la latitude et la longitude (décision de David du 2026-12-07).
+- Sigles (2 à 5 majuscules) : épelés (§1-C2, §1-D), sauf ceux de la liste des mots.
+
+La règle ne vaut que pour les voix françaises : elle produit des mots français.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+RULE_VERSION = 3
+
+
+class Pause(StrEnum):
+    """Repères de silence posés dans le texte pendant la réécriture.
+
+    Des caractères de contrôle : l'API les remplace par des espaces dans le texte reçu, et la règle
+    les retire en entrée ; ils ne peuvent donc pas venir de l'appelant.
+    """
+
+    SYMBOL = "\x01"  # entre deux symboles d'un même groupe (« trois », « zéro »)
+    GROUP = "\x02"  # entre deux groupes (« Nord », « trois zéro degrés », « trois trois minutes »…)
+    LAT_LON = "\x03"  # entre la latitude et la longitude
+
+
+DEFAULT_PAUSES = {Pause.SYMBOL: 0.25, Pause.GROUP: 0.375, Pause.LAT_LON: 0.75}
+_PAUSES_RE = re.compile("([\x01\x02\x03])")
+# Retiré du texte de l'appelant : nos repères de pause, et les bornes d'un bloc de phonèmes de Piper
+# (« [[ … ]] » : un bloc mal formé ou un phonème inconnu peut faire échouer la synthèse). Seul `FIVE`
+# produit un bloc.
+_CALLER_RE = re.compile("[\x01\x02\x03]|\\[\\[|\\]\\]")
+
+
+def clean(text: str) -> str:
+    """Le texte de l'appelant sans repère de pause ni borne de bloc de phonèmes."""
+    return _CALLER_RE.sub(" ", text)
+
+
+_AROUND_PAUSE_RE = re.compile(" ?([\x01\x02\x03]) ?")
+
+# Un chiffre dit seul (numéro, coordonnée, fréquence). Le 5 est donné à Piper en phonèmes, k doublé :
+# la voix fr_FR-siwis dit le k final de « cinq » quatre fois plus faible que celui de « lac », et on
+# entend « sein ». Choisi à l'écoute par David le 2026-12-07 (`docs/API.md`, « Parler radio »).
+FIVE = "[[ sˈɛ̃kk ]]"
+DIGITS = ("zéro", "unité", "deux", "trois", "quatre", FIVE, "six", "sept", "huit", "neuf")
+
+# Sigles dits comme un mot : SEAD et JTAC (décision de David), NOTAM (manuel §1-D), OK et AWACS (usage).
+# Mots en majuscules dits comme un mot : sigles qui se prononcent, mots de procédure radio et de brevity
+# (2 à 5 lettres ; au-delà, un mot en capitales n'est jamais épelé). Les autres sigles sont épelés.
+DEFAULT_WORDS = (
+    *("SEAD", "JTAC", "NOTAM", "OK", "AWACS"),
+    *("BREAK", "STOP", "PAN", "ROGER", "WILCO", "COPY", "CHECK", "CLEAR", "ABORT", "HOLD"),
+    *("BRA", "BOGEY", "CLEAN", "FENCE", "ANGEL", "TALLY", "BLIND", "BINGO", "JOKER", "MERGE"),
+    *("SPIKE", "NAKED", "GROUP", "LEAD", "TRAIL", "HOT", "COLD", "BEAM", "DRAG", "CAP"),
+)
+
+# Remplacements par défaut, choisis à l'oreille par David (2026-12-07) : Piper dit « jeutac » sinon.
+DEFAULT_LEXICON = {"JTAC": "jitac"}
+
+# Mot avant le nombre qui en fait un numéro (décision de David ; manuel §1-E pour piste et radiale).
+_NUMBER_BEFORE = {
+    "cap",
+    "heading",
+    "piste",
+    "runway",
+    "qnh",
+    "qfe",
+    "transpondeur",
+    "squawk",
+    "code",
+    "radiale",
+    "radial",
+}
+# Niveau de vol : chiffre par chiffre, sauf les multiples de cent (manuel §1-E : « niveau 100 : cent »,
+# « niveau 180 : unité huit zéro »).
+_FLIGHT_LEVEL = {"niveau", "fl"}
+# Mot après le nombre qui en fait une quantité (décision de David), avec les abréviations courantes.
+_QUANTITY_AFTER = {
+    *("pied", "pieds", "ft", "mètre", "mètres", "m", "nœud", "nœuds", "noeud", "noeuds", "kt", "kts"),
+    *("minute", "minutes", "min", "mn", "seconde", "secondes", "s", "sec", "heure", "heures", "h"),
+    *("mille", "milles", "nm", "nautique", "nautiques", "km", "kilomètre", "kilomètres"),
+}
+# Mot après le nombre qui en fait un numéro : un angle ou une température se dit chiffre par chiffre
+# (manuel §1-E : « cap 180 : unité huit zéro », « 18 °C : unité huit »).
+_NUMBER_AFTER = {"degré", "degrés"}
+# Quantités au féminin : « 1 minute » → « une minute ».
+_FEMININE = {"minute", "minutes", "min", "seconde", "secondes", "heure", "heures", "h", "cible", "cibles"}
+
+# « Est » seul, Piper le dit comme le verbe (« è ») : « Èst » se dit [ɛst] (mesuré le 2026-12-07).
+_HEMISPHERES = {"N": "Nord", "S": "Sud", "E": "Èst", "W": "Ouest", "O": "Ouest"}
+
+# N30°33.345 · N 41°36'12" · E032°45.444' · N41°36'12.5"
+_COORD = (
+    r"(?<![\w])([NSEWO])\s?(\d{1,3})\s?°\s?(\d{1,2})(?:[.,](\d+))?\s?['′]?"
+    r"""(?:\s?(\d{1,2})(?:[.,](\d+))?\s?(?:"|″|''))?"""
+)
+# Format DCS, sans signe degré : N3645.252 (DDMM.mmm) · E02536.525 (DDDMM.mmm). Les décimales sont
+# exigées : sans elles, « N3645 » pourrait être autre chose. Deux groupes vides gardent la forme de _COORD.
+_DCS_LAT = r"(?<![\w])([NS])\s?(\d{2})(\d{2})[.,](\d+)()()(?!\d)"
+_DCS_LON = r"(?<![\w])([EWO])\s?(\d{3})(\d{2})[.,](\d+)()()(?!\d)"
+_SEP = r"[\s,;/]+"
+_COORD_PAIR_RES = [re.compile(_COORD + _SEP + _COORD), re.compile(_DCS_LAT + _SEP + _DCS_LON)]
+_COORD_RES = [re.compile(_COORD), re.compile(_DCS_LAT), re.compile(_DCS_LON)]
+_DEGREES_RE = re.compile(r"(\d)\s?°(?:\s?C\b)?")
+_MINUS_RE = re.compile(r"(?<![\w-])-(?=\d)")
+# Heure du jour : « 14h30 », « 9h05 », « 14 h » (0 à 23 h, minutes facultatives)
+_TIME_RE = re.compile(r"(?<![\w.,])([01]?\d|2[0-3])\s?h\s?([0-5]\d)?(?!\w)")
+_DECIMAL_RE = re.compile(r"(?<![\d.,])(\d+)[.,](\d+)(?![\d]|[.,]\d)")
+# Un entier, avec le tiret qui le colle à un mot : F-16, SA-6, Enfield 1-1 (le tiret disparaît).
+_INTEGER_RE = re.compile(r"(?:(?<=[^\W\d_])-)?(\d+)(?:-(?=\w))?")
+_WORD_BEFORE_RE = re.compile(r"([^\W\d_]+)\W*$")
+_WORD_AFTER_RE = re.compile(r"^[^\S\n]*([^\W\d_]+)")
+_LETTERS_BEFORE_RE = re.compile(r"([^\W\d_]+)-?$")
+_SIGLE_RE = re.compile(r"(?<![\w.])[A-Z]{2,5}(?![\w])")
+_SPACES_RE = re.compile(r"[ \t]{2,}")
+_BLOCK_PUNCT_RE = re.compile(r" ?\]\]\s*([,.;:!?])")
+
+
+def digits(number: str) -> str:
+    """« 032 » → « zéro trois deux »."""
+    return " ".join(DIGITS[int(d)] for d in number)
+
+
+_UNITS = (
+    *("zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix"),
+    *("onze", "douze", "treize", "quatorze", "quinze", "seize"),
+)
+_TENS = {2: "vingt", 3: "trente", 4: "quarante", 5: "cinquante", 6: "soixante"}
+MAX_CARDINAL = 999_999_999
+
+
+def _below_100(n: int) -> str:
+    if n <= 16:
+        return _UNITS[n]
+    if n < 20:
+        return f"dix-{_UNITS[n - 10]}"
+    if n < 70:
+        tens, unit = divmod(n, 10)
+        return _TENS[tens] + ("" if unit == 0 else " et un" if unit == 1 else f"-{_UNITS[unit]}")
+    if n < 80:
+        return "soixante et onze" if n == 71 else f"soixante-{_below_100(n - 60)}"
+    return "quatre-vingts" if n == 80 else f"quatre-vingt-{_below_100(n - 80)}"
+
+
+def _below_1000(n: int, final: bool) -> str:
+    """`final` : rien ne suit (« deux cents », « quatre-vingts ») ; sinon « deux cent mille »."""
+    hundreds, rest = divmod(n, 100)
+    if hundreds == 0:
+        words = _below_100(rest)
+        return words[:-1] if not final and words.endswith("vingts") else words
+    head = "cent" if hundreds == 1 else f"{_UNITS[hundreds]} cent"
+    if rest:
+        return f"{head} {_below_1000(rest, final)}"
+    return f"{head}s" if final and hundreds > 1 else head
+
+
+def cardinal(n: int, feminine: bool = False) -> str:
+    """Un entier en toutes lettres, orthographe traditionnelle : 2345 → « deux mille trois cent
+    quarante-cinq ». Au-delà de `MAX_CARDINAL`, chiffre par chiffre."""
+    if n > MAX_CARDINAL:
+        return digits(str(n))
+    if n == 0:
+        return "zéro"
+    millions, rest = divmod(n, 1_000_000)
+    thousands, units = divmod(rest, 1000)
+    parts = []
+    if millions:
+        parts.append(f"{_below_1000(millions, False)} million{'s' if millions > 1 else ''}")
+    if thousands:
+        parts.append("mille" if thousands == 1 else f"{_below_1000(thousands, False)} mille")
+    if units:
+        parts.append(_below_1000(units, True))
+    words = " ".join(parts)
+    return f"{words}e" if feminine and words.endswith("un") else words
+
+
+def flight_level(number: str) -> str:
+    """Niveau de vol, manuel §1-E : chiffre par chiffre, sauf un multiple de cent (« niveau 100 : cent »)."""
+    n = int(number)
+    return cardinal(n) if n and n % 100 == 0 and not number.startswith("0") else digits(number)
+
+
+def decimal(whole: str, fraction: str, keep_zeros: bool = False) -> str:
+    """« 251.000 » → « deux cinq unité décimale zéro » (zéros de fin omis, au moins une décimale)."""
+    if not keep_zeros:
+        fraction = fraction.rstrip("0") or "0"
+    return f"{digits(whole)} décimale {digits(fraction)}"
+
+
+def _symbols(number: str) -> list[str]:
+    return [DIGITS[int(d)] for d in number]
+
+
+def _coordinate(m: re.Match, offset: int = 0) -> str:
+    """Une latitude ou une longitude : ses groupes et ses symboles séparés par des repères de pause."""
+    hemi, deg, minutes, min_frac, sec, sec_frac = m.groups()[offset : offset + 6]
+    groups = [[_HEMISPHERES[hemi]], [*_symbols(deg), "degrés"], [*_symbols(minutes), "minutes"]]
+    if min_frac:
+        groups.append(["décimale", *_symbols(min_frac)])
+    if sec:
+        groups.append([*_symbols(sec), "secondes"])
+        if sec_frac:
+            groups.append(["décimale", *_symbols(sec_frac)])
+    return Pause.GROUP.join(Pause.SYMBOL.join(g) for g in groups)
+
+
+def _tidy(text: str) -> str:
+    """Espaces simples, pas d'espace avant une virgule ou un point. Une ponctuation qui suit un bloc de
+    phonèmes (`FIVE`) entre dans le bloc : juste après « ]] », Piper la perd, avec sa pause, et colle le
+    mot suivant au bloc (« piste 05, QNH » → « sˈɛ̃kkkˈyˈɛnˈaʃ », mesuré le 2026-12-07)."""
+    text = re.sub(r" ([,.])", r"\1", _SPACES_RE.sub(" ", text))
+    return _BLOCK_PUNCT_RE.sub(r"\1 ]]", text).strip()
+
+
+def _time(m: re.Match) -> str:
+    """« 14h30 » → « quatorze heures trente », « 9h05 » → « neuf heures cinq », « 1h » → « une heure »."""
+    hours = int(m.group(1))
+    said = f"{cardinal(hours, feminine=True)} {'heure' if hours < 2 else 'heures'}"
+    minutes = int(m.group(2) or 0)
+    return f"{said} {cardinal(minutes, feminine=True)}" if minutes else said
+
+
+def spell(sigle: str) -> str:
+    """Sigle épelé pour Piper : « V-E-A-F ».
+
+    Graphie choisie à l'oreille par David le 2026-12-07 avec fr_FR-siwis-medium (`docs/API.md`, « Parler
+    radio ») : avec des tirets, « UHF » et « VHF » sont parfaits. Les points (« V.E.A.F ») et les noms de
+    lettres ont été rejetés ; avec des espaces, la voix marque des pauses (« VH … F »).
+    """
+    return "-".join(sigle)
+
+
+@dataclass(frozen=True)
+class RadioSpeech:
+    """Règle « parler radio ». `words` : sigles dits comme un mot ; `lexicon` : mot → texte dit."""
+
+    words: frozenset[str] = field(default_factory=lambda: frozenset(DEFAULT_WORDS))
+    lexicon: Mapping[str, str] = field(default_factory=lambda: dict(DEFAULT_LEXICON))
+    pauses: Mapping[Pause, float] = field(default_factory=lambda: dict(DEFAULT_PAUSES))
+
+    @classmethod
+    def create(
+        cls,
+        words: Iterable[str] = DEFAULT_WORDS,
+        lexicon: Mapping[str, str] | None = None,
+        pauses: Mapping[Pause, float] | None = None,
+    ):
+        lexicon = DEFAULT_LEXICON if lexicon is None else lexicon
+        return cls(frozenset(words), dict(lexicon), {**DEFAULT_PAUSES, **(pauses or {})})
+
+    @staticmethod
+    def applies_to(voice: str) -> bool:
+        return voice.lower().startswith("fr")
+
+    def apply(self, text: str, voice: str) -> str:
+        """Texte → texte dit par Piper, sans les silences. Pour une voix non française, seulement nettoyé
+        (`clean`)."""
+        if not self.applies_to(voice):
+            return clean(text)
+        return self.transform(text)
+
+    def transform(self, text: str) -> str:
+        """Le texte réécrit sur une ligne : un silence devient une espace (une virgule entre latitude et
+        longitude)."""
+        marked = self._marked(text).replace(Pause.LAT_LON, ", ")
+        marked = marked.replace(Pause.SYMBOL, " ").replace(Pause.GROUP, " ")
+        return _tidy(marked)
+
+    def segments(self, text: str, voice: str) -> list[str | float]:
+        """Ce que Piper dit, morceau par morceau : du texte à synthétiser, ou un silence en secondes.
+
+        Un silence réglé à 0 ne coupe pas le texte. Un texte sans coordonnée donne un seul morceau.
+        """
+        if not self.applies_to(voice):
+            return [clean(text)]
+        out: list[str | float] = []
+        for part in _PAUSES_RE.split(self._marked(text)):
+            if part in DEFAULT_PAUSES:
+                seconds = self.pauses[Pause(part)]
+                if seconds > 0:
+                    if out and isinstance(out[-1], str):
+                        out.append(seconds)
+                    elif out:  # deux silences de suite : le plus long
+                        out[-1] = max(out[-1], seconds)
+                    continue  # pas de silence en tête
+                part = ", " if part == Pause.LAT_LON else " "
+            if out and isinstance(out[-1], str):
+                out[-1] += part
+                continue
+            if out:  # après un silence, la virgule qui suivait la coordonnée n'a plus d'objet
+                part = part.lstrip(" ,;")
+            if part.strip(" .,;"):  # une ponctuation seule ne se synthétise pas
+                out.append(part)
+        if out and not isinstance(out[-1], str):
+            out.pop()  # pas de silence en queue
+        return [_tidy(p) if isinstance(p, str) else p for p in out]
+
+    def _marked(self, text: str) -> str:
+        """Le texte réécrit, avec les repères de pause (`Pause`) des coordonnées."""
+        text = clean(text)  # avant le lexique : sa sortie est de la configuration, pas de l'appelant
+        if self.lexicon:
+            text = self._lexicon_re().sub(lambda m: self.lexicon[m.group(0)], text)
+        group = Pause.GROUP
+        for pair_re in _COORD_PAIR_RES:
+            text = pair_re.sub(
+                lambda m: f"{group}{_coordinate(m)}{Pause.LAT_LON}{_coordinate(m, 6)}{group}", text
+            )
+        for coord_re in _COORD_RES:
+            text = coord_re.sub(lambda m: f"{group}{_coordinate(m)}{group}", text)
+        text = _DEGREES_RE.sub(lambda m: f"{m.group(1)} degrés", text)
+        text = _MINUS_RE.sub("moins ", text)
+        text = _TIME_RE.sub(lambda m: f" {_time(m)} ", text)
+        source = text  # le mot autour d'un nombre se lit dans le texte d'avant la substitution
+        text = _DECIMAL_RE.sub(lambda m: f" {self._decimal(m, source)} ", source)
+        source = text
+        text = _INTEGER_RE.sub(lambda m: f" {self._integer(m, source)} ", source)
+        text = _SIGLE_RE.sub(lambda m: m.group(0) if m.group(0) in self.words else spell(m.group(0)), text)
+        text = _SPACES_RE.sub(" ", text)
+        text = _AROUND_PAUSE_RE.sub(r"\1", text)  # pas d'espace autour d'un repère
+        return _tidy(text)
+
+    @staticmethod
+    def _context(text: str, start: int, end: int) -> tuple[str, str, str, str]:
+        """Le mot avant, le mot après (en minuscules), et les lettres collées avant et après le nombre.
+        Fenêtres bornées : le coût ne dépend pas de la longueur du texte."""
+        window_before = text[max(0, start - 40) : start]
+        window_after = text[end : end + 40]
+        before = _WORD_BEFORE_RE.search(window_before)
+        after = _WORD_AFTER_RE.search(window_after)
+        glued_before = _LETTERS_BEFORE_RE.search(window_before)
+        glued_after = re.match(r"[^\W\d_]+", window_after)
+        return (
+            before.group(1).lower() if before else "",
+            after.group(1).lower() if after else "",
+            glued_before.group(1) if glued_before else "",
+            glued_after.group(0) if glued_after else "",
+        )
+
+    @classmethod
+    def _decimal(cls, m: re.Match, text: str) -> str:
+        """Un nombre décimal : une quantité (« 1,5 km » → « un virgule cinq km ») ou un numéro."""
+        _, after, _, glued_after = cls._context(text, m.start(), m.end())
+        if (glued_after or after).lower() in _QUANTITY_AFTER:
+            fraction = m.group(2).rstrip("0") or "0"
+            zeros = len(fraction) - len(fraction.lstrip("0"))  # 1,05 → « un virgule zéro cinq »
+            tail = ["zéro"] * zeros + ([cardinal(int(fraction))] if int(fraction) else [])
+            return f"{cardinal(int(m.group(1)))} virgule {' '.join(tail) or 'zéro'}"
+        return decimal(m.group(1), m.group(2))
+
+    @classmethod
+    def _integer(cls, m: re.Match, text: str) -> str:
+        """Un entier : quantité en mots, ou numéro chiffre par chiffre (`docs/API.md`, « Parler radio »)."""
+        number = m.group(1)
+        before, after, glued_before, glued_after = cls._context(text, m.start(1), m.end(1))
+        start = m.start(1)  # « 1-1 » : le second nombre suit un tiret collé, c'est aussi un code
+        hyphen = m.group(0).endswith("-") or (
+            start >= 2 and text[start - 1] == "-" and text[start - 2].isalnum()
+        )
+        if glued_before.lower() in _FLIGHT_LEVEL or (not glued_before and before in _FLIGHT_LEVEL):
+            return flight_level(number)
+        if glued_before or hyphen or (number.startswith("0") and len(number) > 1):
+            return digits(number)  # code (F-16, 37T, Enfield 1-1) ou zéro de tête
+        if glued_after:
+            unit = glued_after.lower()
+            return (
+                cardinal(int(number), feminine=unit in _FEMININE)
+                if unit in _QUANTITY_AFTER
+                else digits(number)
+            )
+        if before in _NUMBER_BEFORE:
+            return digits(number)
+        if after in _QUANTITY_AFTER:
+            return cardinal(int(number), feminine=after in _FEMININE)
+        if after in _NUMBER_AFTER or before == "sur":
+            return digits(number)
+        if after:  # suivi d'un mot : on compte quelque chose (« 3 bandits »)
+            return cardinal(int(number), feminine=after in _FEMININE)
+        return digits(number)  # seul : un numéro (« Mission 12 », « Enfield 11 »)
+
+    def _lexicon_re(self) -> re.Pattern:
+        alternatives = "|".join(re.escape(w) for w in sorted(self.lexicon, key=len, reverse=True))
+        return re.compile(rf"(?<![\w])(?:{alternatives})(?![\w])")

@@ -364,7 +364,7 @@ Navigateur (Vue, page SITAC)            Passerelle                       Serveur
   haut-parleur ◀ AudioDecoder ◀─WSS──  filtre par fréquences abonnées ◀─UDP──  tout le trafic (mode Gateway)
 ```
 
-- Un WebSocket sécurisé par utilisateur, derrière Caddy.
+- Un WebSocket sécurisé par utilisateur, derrière le proxy HTTPS de docker2 (`nginx-proxy`).
 - Descente : la passerelle reçoit tout en mode Gateway, garde les paquets des fréquences auxquelles l'utilisateur est abonné et les lui envoie tels quels (Opus 16 kHz). Pas de décodage côté serveur.
 - Montée : le navigateur encode en Opus 16 kHz mono, trames de 40 ms, par WebCodecs `AudioEncoder` ; la passerelle met la trame dans un paquet SRS au nom du client virtuel de l'utilisateur.
 - Chaque utilisateur web est un client virtuel (`GATEWAY_CLIENT_FULL_UPDATE`) : les pilotes le voient sous son indicatif, par exemple « WEB Zip ».
@@ -430,9 +430,9 @@ La **STT** est reportée. Si elle revient, ce sera dans un process séparé, sur
 
 | Point d'accès | Qui l'appelle | Exposition |
 |---|---|---|
-| `POST /say`, `POST /play` | Plugin du bot, depuis la machine DCS | HTTPS sur docker2, avec clé ; filtré sur l'adresse de la machine DCS |
-| Journal des transcriptions (lecture) | Backend du site | Derrière Caddy, avec clé d'API, comme la RestAPI de DCSServerBot |
-| WebSocket du client web | Navigateurs des membres | Derrière Caddy en `wss://`, avec le jeton du site |
+| `POST /say`, `POST /play` | Plugin du bot, depuis la machine DCS | HTTPS sur docker2 (`nginx-proxy`, `https://docker2.veaf.org`), avec clé ; filtré sur l'adresse de la machine DCS par `vhost.d` |
+| Journal des transcriptions (lecture) | Backend du site | Derrière le proxy HTTPS de docker2, avec clé d'API, comme la RestAPI de DCSServerBot |
+| WebSocket du client web | Navigateurs des membres | Derrière le proxy HTTPS de docker2 en `wss://`, avec le jeton du site |
 
 Aucune clé n'est stockée dans le dépôt : fichier de configuration local hors git, comme pour le bot.
 

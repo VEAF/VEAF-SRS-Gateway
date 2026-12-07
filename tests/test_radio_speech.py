@@ -1,0 +1,498 @@
+"""Règle « parler radio » : un cas par règle, exemples du manuel DGAC (chapitre 1, 2017) quand il y en a."""
+
+import pytest
+
+from srs_gateway import radio_speech
+from srs_gateway.radio_speech import (
+    DIGITS,
+    FIVE,
+    Pause,
+    RadioSpeech,
+    cardinal,
+    decimal,
+    digits,
+    flight_level,
+    spell,
+)
+
+FR, EN = "fr_FR-siwis-medium", "en_GB-cori-medium"
+rule = RadioSpeech.create()
+
+
+def say(text: str) -> str:
+    return rule.apply(text, FR)
+
+
+@pytest.fixture(autouse=True)
+def readable_five(request, monkeypatch):
+    """Les attentes écrivent « cinq » ; Piper reçoit le 5 en phonèmes (`FIVE`), testé à part."""
+    if request.node.name != "test_five_is_given_to_piper_in_phonemes":
+        monkeypatch.setattr(radio_speech, "DIGITS", tuple("cinq" if d == FIVE else d for d in DIGITS))
+
+
+def test_five_is_given_to_piper_in_phonemes():
+    assert FIVE == "[[ sˈɛ̃kk ]]"
+    assert digits("5") == FIVE
+    assert say("piste 05") == f"piste zéro {FIVE}"
+    assert say("Contactez sur 251.500") == f"Contactez sur deux {FIVE} unité décimale {FIVE}"
+    # Ponctuation après le bloc : dedans, sinon Piper la perd et colle le mot suivant
+    assert say("piste 05, QNH 1015") == f"piste zéro [[ sˈɛ̃kk, ]] Q-N-H unité zéro unité {FIVE}"
+    assert say("piste 05.") == "piste zéro [[ sˈɛ̃kk. ]]"
+    assert say("piste 05 ; QNH") == "piste zéro [[ sˈɛ̃kk; ]] Q-N-H"
+    assert rule.segments("N30°35.5 E032°45.5, au sol", FR)[-1] == "au sol"
+    assert all(
+        FIVE in s or "[[" not in s for s in rule.segments("N30°35.5 E032°45.5", FR) if isinstance(s, str)
+    )
+    assert (
+        say("5 minutes, 25 pieds, 1,5 km") == "cinq minutes, vingt-cinq pieds, un virgule cinq km"
+    )  # cardinaux
+
+
+def test_digits_one_is_unite_and_leading_zero_is_said():
+    assert digits("1") == "unité"
+    assert digits("032") == "zéro trois deux"
+    assert digits("0123456789") == "zéro unité deux trois quatre cinq six sept huit neuf"
+
+
+@pytest.mark.parametrize(
+    ("number", "said"),
+    [  # orthographe traditionnelle
+        (0, "zéro"),
+        (1, "un"),
+        (16, "seize"),
+        (17, "dix-sept"),
+        (21, "vingt et un"),
+        (71, "soixante et onze"),
+        (77, "soixante-dix-sept"),
+        (80, "quatre-vingts"),
+        (81, "quatre-vingt-un"),
+        (91, "quatre-vingt-onze"),
+        (100, "cent"),
+        (200, "deux cents"),
+        (201, "deux cent un"),
+        (1000, "mille"),
+        (2000, "deux mille"),
+        (3500, "trois mille cinq cents"),
+        (2345, "deux mille trois cent quarante-cinq"),
+        (80000, "quatre-vingt mille"),
+        (200000, "deux cent mille"),
+        (1_000_000, "un million"),
+        (2_300_000, "deux millions trois cent mille"),
+    ],
+)
+def test_cardinal(number, said):
+    assert cardinal(number) == said
+
+
+def test_cardinal_feminine_and_too_big():
+    assert cardinal(1, feminine=True) == "une"
+    assert cardinal(21, feminine=True) == "vingt et une"
+    assert cardinal(1_000_000_000) == "unité zéro zéro zéro zéro zéro zéro zéro zéro zéro"
+
+
+@pytest.mark.parametrize(
+    ("number", "said"),
+    [  # manuel §1-E : niveau 100 « cent », niveau 180 « unité huit zéro »
+        ("100", "cent"),
+        ("200", "deux cents"),
+        ("180", "unité huit zéro"),
+        ("350", "trois cinq zéro"),
+        ("050", "zéro cinq zéro"),
+    ],
+)
+def test_flight_level(number, said):
+    assert flight_level(number) == said
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # un numéro se dit chiffre par chiffre (manuel §1-E : cap, piste, QNH, transpondeur, radiale)
+        ("cap 100", "cap unité zéro zéro"),
+        ("Cap 180", "Cap unité huit zéro"),
+        ("piste 05", "piste zéro cinq"),
+        ("piste 31", "piste trois unité"),
+        ("QNH 1022", "Q-N-H unité zéro deux deux"),
+        ("QNH 1000", "Q-N-H unité zéro zéro zéro"),
+        ("transpondeur 2400", "transpondeur deux quatre zéro zéro"),
+        ("transpondeur 2000", "transpondeur deux zéro zéro zéro"),
+        ("squawk 7700", "squawk sept sept zéro zéro"),
+        ("radiale 182", "radiale unité huit deux"),
+        ("contactez sur 30", "contactez sur trois zéro"),
+        ("Enfield 11", "Enfield unité unité"),  # nombre seul : un indicatif
+        ("Mission 12", "Mission unité deux"),
+        ("Enfield 1-1 contactez", "Enfield unité unité contactez"),
+        ("2-4 en vue", "deux quatre en vue"),
+        ("vent 180 degrés", "vent unité huit zéro degrés"),
+        ("cap 060 pour 10 minutes", "cap zéro six zéro pour dix minutes"),
+    ],
+)
+def test_numbers_said_digit_by_digit(text, said):
+    assert rule.transform(text) == said
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # manuel §1-E : niveau
+        ("niveau 100", "niveau cent"),
+        ("niveau 180", "niveau unité huit zéro"),
+        ("FL350", "F-L trois cinq zéro"),
+        ("FL 100", "F-L cent"),
+    ],
+)
+def test_flight_levels_in_context(text, said):
+    assert rule.transform(text) == said
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # une quantité se dit en mots
+        ("10 minutes", "dix minutes"),
+        ("1 minute", "une minute"),
+        ("21 heures", "vingt et une heures"),
+        ("trafic 11 heures", "trafic onze heures"),  # code horaire, manuel §1-E
+        ("Montez 3500 pieds", "Montez trois mille cinq cents pieds"),
+        ("2345 pieds", "deux mille trois cent quarante-cinq pieds"),
+        ("3500 ft", "trois mille cinq cents ft"),
+        ("à 15 nm", "à quinze nm"),
+        ("250 nœuds", "deux cent cinquante nœuds"),
+        ("12km", "douze km"),
+        ("3 bandits", "trois bandits"),  # nombre suivi d'un mot : on compte
+        ("1 bandit", "un bandit"),
+        ("1 cible", "une cible"),
+        ("1,05 km", "un virgule zéro cinq km"),
+        ("2,5 nm", "deux virgule cinq nm"),
+    ],
+)
+def test_quantities_said_in_words(text, said):
+    assert rule.transform(text) == said
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # manuel §1-F
+        ("118.000", "unité unité huit décimale zéro"),
+        ("118.005", "unité unité huit décimale zéro zéro cinq"),
+        ("118.010", "unité unité huit décimale zéro unité"),
+        ("118.025", "unité unité huit décimale zéro deux cinq"),
+        ("118.050", "unité unité huit décimale zéro cinq"),
+        ("118.100", "unité unité huit décimale unité"),
+        ("118,1", "unité unité huit décimale unité"),  # virgule française
+        ("133.375", "unité trois trois décimale trois sept cinq"),
+        ("30.0", "trois zéro décimale zéro"),
+    ],
+)
+def test_frequencies(text, said):
+    assert rule.transform(text) == said
+
+
+def test_decimal_keeps_zeros_on_request():
+    assert decimal("33", "300", keep_zeros=True) == "trois trois décimale trois zéro zéro"
+
+
+def test_frequency_in_a_sentence():
+    assert say("Contactez Paris 133.375 maintenant.") == (
+        "Contactez Paris unité trois trois décimale trois sept cinq maintenant."
+    )
+
+
+def test_several_frequencies():
+    assert say("251.000, 124.5 et 30.0") == (
+        "deux cinq unité décimale zéro, unité deux quatre décimale cinq et trois zéro décimale zéro"
+    )
+
+
+def test_coordinates_example_from_david():
+    assert say("N30°33.345 E032°45.444") == (
+        "Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, "
+        "Èst zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre"
+    )
+
+
+def test_coordinate_decimals_keep_trailing_zeros():
+    assert say("N30°33.300") == "Nord trois zéro degrés trois trois minutes décimale trois zéro zéro"
+
+
+def test_coordinates_degrees_minutes_seconds():
+    assert say("N 41°36'12\" W 041°36'05.5\"") == (
+        "Nord quatre unité degrés trois six minutes unité deux secondes, "
+        "Ouest zéro quatre unité degrés trois six minutes zéro cinq secondes décimale cinq"
+    )
+
+
+@pytest.mark.parametrize(("letter", "name"), [("N", "Nord"), ("S", "Sud"), ("E", "Èst"), ("O", "Ouest")])
+def test_hemispheres(letter, name):
+    assert say(f"{letter}12°34") == f"{name} unité deux degrés trois quatre minutes"
+
+
+def test_coordinate_in_a_sentence():
+    assert say("Cible en N42°10.5 E041°52.75, au sol.") == (
+        "Cible en Nord quatre deux degrés unité zéro minutes décimale cinq, "
+        "Èst zéro quatre unité degrés cinq deux minutes décimale sept cinq, au sol."
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # manuel §1-E : température, vent, cap
+        ("-15°C", "moins unité cinq degrés"),
+        ("0°C", "zéro degrés"),
+        ("vent 180°", "vent unité huit zéro degrés"),
+    ],
+)
+def test_degrees_and_minus(text, said):
+    assert say(text) == said
+
+
+def test_degrees_keep_the_space_after():
+    assert say("vent 180° Cap 090, tournez 15° à droite") == (
+        "vent unité huit zéro degrés Cap zéro neuf zéro, tournez unité cinq degrés à droite"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # unité collée au nombre
+        ("12km", "douze km"),
+        ("48h", "quarante-huit h"),  # pas une heure du jour : une quantité
+        ("F16", "F unité six"),
+        ("16F", "unité six F"),
+    ],
+)
+def test_letters_stuck_to_numbers(text, said):
+    assert say(text) == said
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # heure du jour
+        ("Décollage à 14h30", "Décollage à quatorze heures trente"),
+        ("14h", "quatorze heures"),
+        ("9h05", "neuf heures cinq"),
+        ("14 h 30", "quatorze heures trente"),
+        ("1h", "une heure"),
+        ("0h21", "zéro heure vingt et une"),
+        ("12h00.", "douze heures."),
+        ("trafic 11 heures", "trafic onze heures"),  # « heures » écrit : règle des quantités
+    ],
+)
+def test_time_of_day(text, said):
+    assert say(text) == said
+
+
+def test_hyphen_between_letters_and_numbers():
+    assert say("Enfield 1-1, F-16, SA-6") == "Enfield unité unité, F unité six, S-A six"
+
+
+def test_hyphen_between_words_is_kept():
+    assert say("porte-avions") == "porte-avions"
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("VEAF", "V-E-A-F"),
+        ("Ici VEAF Missions", "Ici V-E-A-F Missions"),
+        ("en VHF ou en UHF.", "en V-H-F ou en U-H-F."),
+        ("FM", "F-M"),
+        ("QNH", "Q-N-H"),
+    ],
+)
+def test_sigles_are_spelled(text, said):
+    assert say(text) == said
+
+
+def test_spell_graphie():
+    assert spell("ILS") == "I-L-S"
+
+
+@pytest.mark.parametrize(
+    "word", ["SEAD", "NOTAM", "OK", "AWACS", "BREAK", "STOP", "PAN", "BRA", "ROGER", "CAP"]
+)
+def test_default_words_are_said_as_words(word):
+    assert say(f"Le {word} arrive") == f"Le {word} arrive"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ATTENTION",  # six majuscules ou plus : un mot écrit en capitales, pas un sigle
+        "Missions",
+        "MiG",  # minuscules mêlées
+        "A",  # une seule lettre
+        "Évitez",
+    ],
+)
+def test_not_sigles(text):
+    assert say(text) == text
+
+
+def test_word_list_is_configurable():
+    custom = RadioSpeech.create(words=["SAM"])
+    assert custom.apply("SAM et SEAD", FR) == "SAM et S-E-A-D"
+
+
+def test_lexicon_replaces_whole_words_before_the_rule():
+    custom = RadioSpeech.create(lexicon={"JTAC": "djé-tac", "Ops": "opérations"})
+    assert custom.apply("JTAC, Ops, JTACS, Opsx", FR) == "djé-tac, opérations, J-T-A-C-S, Opsx"
+
+
+def test_lexicon_output_goes_through_the_rule():
+    custom = RadioSpeech.create(lexicon={"Tbilissi": "Tbilissi 120.2"})
+    assert custom.apply("Tbilissi", FR) == "Tbilissi unité deux zéro décimale deux"
+
+
+def test_french_punctuation_spacing_is_kept():
+    assert say("OK ? Bien : 2 bandits !") == "OK ? Bien : deux bandits !"
+
+
+def test_english_voice_is_untouched():
+    text = "VEAF, contact 251.000, N30°33.345"
+    assert rule.apply(text, EN) == text
+
+
+def test_full_message():
+    assert say("Ici VEAF Missions, contactez le JTAC en VHF sur 133.375, cible N30°33.345 E032°45.444.") == (
+        "Ici V-E-A-F Missions, contactez le jitac en V-H-F sur unité trois trois décimale trois sept cinq, "
+        "cible Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, "
+        "Èst zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre."
+    )
+
+
+S, G, L = 0.25, 0.375, 0.75  # pauses par défaut : symbole, groupe, latitude/longitude
+
+
+def test_coordinate_segments_three_pause_levels():
+    assert rule.segments("Cible en N41°13.105 E041°51.210, au sol.", FR) == [
+        "Cible en", G,
+        "Nord", G,
+        "quatre", S, "unité", S, "degrés", G,
+        "unité", S, "trois", S, "minutes", G,
+        "décimale", S, "unité", S, "zéro", S, "cinq", L,
+        "Èst", G,
+        "zéro", S, "quatre", S, "unité", S, "degrés", G,
+        "cinq", S, "unité", S, "minutes", G,
+        "décimale", S, "deux", S, "unité", S, "zéro", G,
+        "au sol.",
+    ]  # fmt: skip
+
+
+def test_coordinate_segments_seconds_are_a_group():
+    assert rule.segments("N41°36'12.5\"", FR) == [
+        "Nord", G,
+        "quatre", S, "unité", S, "degrés", G,
+        "trois", S, "six", S, "minutes", G,
+        "unité", S, "deux", S, "secondes", G,
+        "décimale", S, "cinq",
+    ]  # fmt: skip
+
+
+def test_segments_no_pause_at_ends_and_trailing_punctuation_dropped():
+    segs = rule.segments("N30°33 E032°45.", FR)
+    assert segs[0] == "Nord" and segs[-1] == "minutes"
+
+
+def test_text_without_coordinate_is_one_segment():
+    assert rule.segments("Ici VEAF sur 251.000", FR) == ["Ici V-E-A-F sur deux cinq unité décimale zéro"]
+
+
+def test_english_voice_is_one_untouched_segment():
+    assert rule.segments("N30°33.345 E032°45.444", EN) == ["N30°33.345 E032°45.444"]
+
+
+def test_configured_pauses():
+    custom = RadioSpeech.create(pauses={Pause.SYMBOL: 0.2, Pause.GROUP: 1, Pause.LAT_LON: 2})
+    assert custom.segments("N1°2 E3°4", FR) == [
+        "Nord", 1, "unité", 0.2, "degrés", 1, "deux", 0.2, "minutes", 2,
+        "Èst", 1, "trois", 0.2, "degrés", 1, "quatre", 0.2, "minutes",
+    ]  # fmt: skip
+
+
+def test_zero_pause_does_not_cut_the_text():
+    custom = RadioSpeech.create(pauses={Pause.SYMBOL: 0, Pause.GROUP: 0, Pause.LAT_LON: 0})
+    assert custom.segments("A N30°33.3 E032°45.4, B", FR) == [
+        "A Nord trois zéro degrés trois trois minutes décimale trois, "
+        "Èst zéro trois deux degrés quatre cinq minutes décimale quatre, B"
+    ]
+
+
+def test_zero_symbol_pause_keeps_groups_apart():
+    custom = RadioSpeech.create(pauses={Pause.SYMBOL: 0})
+    assert custom.segments("N30°33.3", FR) == [
+        "Nord",
+        G,
+        "trois zéro degrés",
+        G,
+        "trois trois minutes",
+        G,
+        "décimale trois",
+    ]
+
+
+def test_control_characters_from_input_are_not_pauses():
+    assert rule.segments("a\x01b\x02c\x03d", FR) == ["a b c d"]
+
+
+def test_jtac_is_said_jitac_by_default():
+    assert say("Le JTAC arrive") == "Le jitac arrive"
+
+
+def test_empty_lexicon_keeps_jtac_as_a_word():
+    assert RadioSpeech.create(lexicon={}).apply("Le JTAC arrive", FR) == "Le JTAC arrive"
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [  # format DCS sans signe degré : DDMM.mmm et DDDMM.mmm
+        (
+            "N3645.252 E02536.525",
+            "Nord trois six degrés quatre cinq minutes décimale deux cinq deux, "
+            "Èst zéro deux cinq degrés trois six minutes décimale cinq deux cinq",
+        ),
+        ("S3645.2", "Sud trois six degrés quatre cinq minutes décimale deux"),
+        ("W12345.6", "Ouest unité deux trois degrés quatre cinq minutes décimale six"),
+        ("N 3645.252", "Nord trois six degrés quatre cinq minutes décimale deux cinq deux"),
+    ],
+)
+def test_dcs_coordinates(text, said):
+    assert say(text) == said
+
+
+def test_dcs_coordinates_same_pauses_as_degree_form():
+    assert rule.segments("N3645.252 E02536.525", FR) == rule.segments("N36°45.252 E025°36.525", FR)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "N3645 E02536",  # sans décimales : pas assez sûr pour une coordonnée
+        "E3645.2",  # longitude à deux chiffres de degrés : pas le format DCS
+        "N36451.2",  # latitude à trois chiffres de degrés
+        "AN3645.252",  # collé à une lettre
+    ],
+)
+def test_not_dcs_coordinates(text):
+    assert "degrés" not in say(text)
+
+
+def test_frequency_has_no_pause():
+    assert rule.segments("Contactez la tour sur 251.45 maintenant", FR) == [
+        "Contactez la tour sur deux cinq unité décimale quatre cinq maintenant"
+    ]
+
+
+def test_brevity_words_are_said_as_words_and_true_acronyms_spelled():
+    assert say("BREAK BREAK, PAN PAN, BRA 270, STOP") == "BREAK BREAK, PAN PAN, BRA deux sept zéro, STOP"
+    assert say("QNH, ILS, ATIS, UHF, VHF") == "Q-N-H, I-L-S, A-T-I-S, U-H-F, V-H-F"
+
+
+def test_caller_cannot_inject_phonemes():
+    """Seul `FIVE` produit un bloc de phonèmes : « [[ » et « ]] » du texte reçu disparaissent."""
+    for voice in (FR, EN):
+        assert "[[" not in rule.apply("Cible [[ sˈɛ̃k ]] au sol [[ x", voice)
+        assert "]]" not in rule.apply("Cible ]] au sol", voice)
+        assert all(
+            "[[" not in s for s in rule.segments("N30°35.5 E032°45.5 [[ k", voice) if isinstance(s, str)
+        )
+    assert say("Cible [[ k ]] au sol") == "Cible k au sol"
+    assert rule.apply("a [[[ b ]]] c", EN) == "a  [ b  ] c"
+    assert say("piste [[5]]") == "piste cinq"  # le 5 reste dit par la règle (cinq lisible : fixture)

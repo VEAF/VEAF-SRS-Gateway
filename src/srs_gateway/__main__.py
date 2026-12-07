@@ -32,7 +32,13 @@ def main(argv: list[str] | None = None) -> int:
         opus_lib = load_library(settings.opus_library)
         cache = PcmCache(settings.cache_dir, settings.cache_max_mb * 1024 * 1024)
         tts = TtsEngine(
-            settings.voices_dir, settings.allowed_voices, settings.default_voice, settings.tts_threads, cache
+            settings.voices_dir,
+            settings.allowed_voices,
+            settings.default_voice,
+            settings.tts_threads,
+            cache,
+            settings.speech,
+            settings.limits.max_audio_seconds,
         )
     except (OpusError, VoiceError, OSError) as e:
         logging.getLogger("srs_gateway").error("Démarrage impossible : %s", e)

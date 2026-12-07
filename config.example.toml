@@ -56,8 +56,8 @@ host = "srs.veaf.org"
 voices_dir = "/data/voices"   # fichiers <voix>.onnx et <voix>.onnx.json
 cache_dir = "/data/cache"     # messages déjà synthétisés
 cache_max_mb = 200
-default_voice = "en_GB-cori-medium"
-allowed_voices = ["en_GB-cori-medium", "fr_FR-siwis-medium"]
+default_voice = "fr_FR-siwis-medium"
+allowed_voices = ["fr_FR-siwis-medium", "en_GB-cori-medium"]
 threads = 1                   # CPU kvm64 partagé avec DCS : un seul thread
 
 [limits]
@@ -70,3 +70,22 @@ max_queue = 20                # messages en attente ou en cours, par canal et pa
 
 [opus]
 # library = "libopus.so.0"    # vide : la bibliothèque du système
+
+# Règle « parler radio » (voix françaises seulement) : voir docs/API.md, « Parler radio ».
+[speech]
+# Mots en majuscules (2 à 5 lettres) dits comme un mot ; les autres sont épelés (QNH, ILS, UHF…).
+words = [
+    "SEAD", "JTAC", "NOTAM", "OK", "AWACS", "BREAK", "STOP", "PAN", "ROGER", "WILCO",
+    "COPY", "CHECK", "CLEAR", "ABORT", "HOLD", "BRA", "BOGEY", "CLEAN", "FENCE", "ANGEL",
+    "TALLY", "BLIND", "BINGO", "JOKER", "MERGE", "SPIKE", "NAKED", "GROUP", "LEAD", "TRAIL",
+    "HOT", "COLD", "BEAM", "DRAG", "CAP",
+]
+# Coordonnées dites lentement, pour laisser au pilote le temps de noter (secondes ; 0 = pas de silence) :
+pause_symbol = 0.25     # entre deux symboles d'un même groupe (« trois », « zéro »)
+pause_group = 0.375     # entre deux groupes (« Nord », « trois zéro degrés », « trois trois minutes »…)
+pause_lat_lon = 0.75    # entre la latitude et la longitude
+
+# Remplacements mot pour mot, appliqués avant la règle : pour imposer une prononciation.
+# Une section ici remplace le lexique par défaut en entier.
+[speech.lexicon]
+JTAC = "jitac"

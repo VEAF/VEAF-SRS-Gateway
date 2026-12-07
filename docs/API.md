@@ -113,6 +113,7 @@ Cette partie ne change pas le contrat : elle dit comment la passerelle l'appliqu
 7. Serveur SRS non connecté (`503`), puis file du canal pleine sur ce serveur (`429`).
 8. Pour `/play` : décodage du fichier (`400` s'il est illisible), puis mise en file (`202`, ou `429` si la file s'est remplie pendant le décodage).
 
+Le son d'un `/say` est coupé à `max_audio_seconds` (180 s), comme un fichier de `/play` : les silences d'une coordonnée allongent beaucoup un texte qui en contient plusieurs.
 Le texte de `/say` est synthétisé après la réponse `202` : une synthèse qui échoue est journalisée, le message est abandonné, la file continue.
 
 ### Valeurs acceptées
@@ -126,13 +127,85 @@ Le texte de `/say` est synthétisé après la réponse `202` : une synthèse qui
 | `channel` | Un identifiant de `[[channels]]` de la configuration ; absent = `default_channel` (`missions`) |
 | `name` | Au plus 64 caractères ; absent ou vide = nom du canal ; sert aux journaux seulement |
 | `text` | Non vide, au plus `max_text_chars` (1 000 par défaut) après nettoyage |
-| `voice` | Une voix de `allowed_voices` présente sur le disque ; absent = `default_voice` (`en_GB-cori-medium`) |
+| `voice` | Une voix de `allowed_voices` présente sur le disque ; absent = `default_voice` (`fr_FR-siwis-medium`) |
 | `position` | `lat` entre -90 et 90, `lon` entre -180 et 180, `alt` en mètres (0 par défaut) |
 | `file` | MP3 ou OGG (Vorbis ou Opus), reconnu à ses premiers octets ; coupé à `max_audio_seconds` (180 s) |
 
 Les caractères de contrôle (sauts de ligne compris) du texte et du nom sont remplacés par des espaces.
+Avant la synthèse, `[[` et `]]` du texte sont aussi remplacés par des espaces, quelle que soit la voix : Piper lirait ce qu'ils entourent comme des phonèmes bruts, et un bloc mal formé ferait échouer le message. Seule la règle « parler radio » en produit (le chiffre 5). Les journaux gardent le texte reçu.
 Les champs inconnus sont ignorés.
 Un `400` ne renvoie jamais le texte reçu : il peut venir d'un marqueur F10.
+
+### Parler radio
+
+Avant la synthèse, la passerelle réécrit le texte comme un opérateur le dirait à la radio : c'est la règle « parler radio » (`src/srs_gateway/radio_speech.py`, version 3).
+Elle vaut pour tous les canaux et toutes les requêtes `/say` dont la voix est française (`fr_…`).
+Avec une voix d'une autre langue, le texte part tel quel : la règle produit des mots français.
+Le contrat ne change pas : le champ `text` reste le texte écrit, et les journaux gardent ce texte-là.
+Le cache TTS est indexé sur le texte réécrit et ses silences : un changement de la règle ou des pauses ne ressert jamais un ancien rendu.
+
+Référence : manuel de phraséologie de la DGAC, chapitre 1 (12 octobre 2017), conforme à SERA.14035 : <https://www.sia.aviation-civile.gouv.fr/pub/media/reglementation/file/p/h/phraseo_chap01_2017.pdf>.
+
+| Écrit | Dit | Source |
+|---|---|---|
+| `1` dans un numéro | « unité » | manuel §1-C1 |
+| `5` dans un numéro | « cinq », donné à Piper en phonèmes, k doublé (`[[ sˈɛ̃kk ]]`) ; une ponctuation qui suit entre dans le bloc (`[[ sˈɛ̃kk, ]]`), sinon Piper la perd. Une quantité (« cinq minutes ») reste écrite en lettres | choix de David à l'écoute (2026-12-07) : la voix `fr_FR-siwis-medium` dit le k final de « cinq » quatre fois plus faible que celui de « lac », on entendait « sein » |
+| `cap 060`, `piste 31`, `QNH 1013`, `transpondeur 2000`, `squawk 7700`, `radiale 182` | un numéro, chiffre par chiffre, zéro de tête compris : « zéro six zéro », « trois unité », « unité zéro unité trois », « deux zéro zéro zéro » | manuel §1-E ; décision de David (2026-12-07) pour `QNH 1000` et `transpondeur 2000`, dits chiffre par chiffre et non « mille » |
+| `10 minutes`, `2345 pieds`, `250 nœuds`, `15 nm`, `1 minute` | une quantité, en mots : « dix minutes », « deux mille trois cent quarante-cinq pieds », « deux cent cinquante nœuds », « quinze nm », « une minute » | décision de David (2026-12-07) |
+| `niveau 100`, `niveau 180`, `FL350` | « cent », « unité huit zéro », « trois cinq zéro » : chiffre par chiffre, sauf un multiple de cent dit en mots | manuel §1-E (« niveau 100 : niveau cent », « niveau 180 : niveau unité huit zéro ») |
+| `118.000`, `118.050`, `118,1` | « unité unité huit décimale zéro », « … décimale zéro cinq », « … décimale unité » : les zéros de fin tombent, une décimale reste | manuel §1-F |
+| `N30°33.345 E032°45.444` | « Nord trois zéro degrés trois trois minutes décimale trois quatre cinq, Est zéro trois deux degrés quatre cinq minutes décimale quatre quatre quatre » | décision de David (2026-12-07) ; dite lentement, voir plus bas |
+| `N41°36'12"` | « … trois six minutes unité deux secondes » | même règle |
+| `N3645.252 E02536.525` | format DCS sans signe degré (DDMM.mmm, DDDMM.mmm), dit comme `N36°45.252 E025°36.525` ; les décimales sont exigées | même règle |
+| `trafic 11 heures` | « onze heures » : une quantité ; c'est aussi le code horaire du manuel | manuel §1-E |
+| `14h30`, `9h05`, `14h`, `1h` | « quatorze heures trente », « neuf heures cinq », « quatorze heures », « une heure » : une heure de 0 à 23 h, minutes facultatives ; `48h` reste « quarante-huit h » | décision de David (2026-12-07) |
+| `-15°C`, `180°`, `vent 180 degrés` | « moins unité cinq degrés », « unité huit zéro degrés » : un nombre de degrés est un numéro | manuel §1-E |
+| `F-16`, `F16`, `Enfield 1-1`, `Enfield 11` | « F unité six », « Enfield unité unité » : un code ou un indicatif | règle des nombres |
+| `3 bandits`, `1 cible` | « trois bandits », « une cible » : suivi d'un mot, on compte quelque chose | règle des nombres |
+| `VHF`, `UHF` | épelés, lettres reliées par des tirets : `V-H-F` | manuel §1-C2 et §1-D |
+| `SEAD`, `NOTAM`, `OK`, `AWACS` ; `BREAK`, `STOP`, `PAN`, `ROGER`, `BRA`, `BOGEY`… | comme un mot : sigles qui se prononcent, mots de procédure radio et de brevity | liste `speech.words` |
+| `JTAC` | « jitac » (sinon Piper dit « jeutac ») | lexique par défaut, choisi à l'oreille par David |
+
+Ce que le manuel ne tranche pas, décidé ici :
+
+- **Un sigle, c'est 2 à 5 majuscules sans accent, seules** (pas collées à une minuscule : `MiG` reste un mot). Un mot de 6 majuscules ou plus (« ATTENTION ») se lit comme un mot : c'est un mot écrit en capitales, pas un sigle. Raison : un message de mission écrit en capitales ne doit pas être épelé mot à mot ; les sigles de la radio tiennent en 5 lettres.
+- **Une quantité se dit en mots, un numéro chiffre par chiffre** (décision de David du 2026-12-07). Un nombre est une quantité quand il est suivi d'une unité (pieds, ft, mètres, nœuds, kt, minutes, secondes, heures, milles, nm, km, collée ou non : `12km`, `1h`). Un nombre est un numéro quand il suit un mot de numéro (cap, piste, QNH, QFE, transpondeur, squawk, code, radiale, « sur »), quand il a un zéro de tête, quand il est collé à des lettres devant (`F16`) ou relié par un tiret (`1-1`), ou quand il est suivi de « degrés ». Le niveau suit le manuel : chiffre par chiffre, sauf un multiple de cent. Les mots de quantité au féminin (minute, seconde, heure, cible) font « une », « vingt et une ».
+- **Un nombre sans unité ni mot de numéro** : suivi d'un mot, c'est une quantité (« 3 bandits » : on compte quelque chose) ; seul ou en fin de phrase, c'est un numéro (« Enfield 11 », « Mission 12 »). Raison : un nombre isolé, dans un message de mission, est presque toujours un indicatif ou un repère ; un nombre devant un nom compte ce nom. Pour forcer l'autre lecture, écrire l'unité ou le mot de numéro.
+- **Un nombre décimal est un numéro** (`118.050` : « décimale zéro cinq »), sauf suivi d'une unité : `1,05 km` se dit « un virgule zéro cinq km ».
+- **Au-delà de 999 999 999**, un nombre se dit chiffre par chiffre, même devant une unité.
+- **Les décimales d'une coordonnée se disent toutes**, zéros de fin compris : elles portent la précision. Celles d'une fréquence ou d'un Mach suivent le manuel §1-F (zéros de fin omis).
+- **Le point et la virgule sont tous deux des séparateurs décimaux** : `118.1` et `118,1` se disent pareil. Ne pas écrire de séparateur de milliers (`3,500` se dirait « trois décimale cinq »).
+- **« Est » s'écrit « Èst » pour Piper** : écrit « Est », la voix le prononce comme le verbe (« è »).
+
+Graphie d'un sigle épelé, choisie à l'oreille par David le 2026-12-07 avec `fr_FR-siwis-medium` : **lettres reliées par des tirets** (`U-H-F`). Les autres graphies essayées, dans des phrases, ont été rejetées : points, noms de lettres (« vé-e-a-èf »), lettres synthétisées une par une puis recollées.
+
+| Graphie | Ce que fait Piper |
+|---|---|
+| `VEAF` | « vif » : lu comme un mot anglais ; `UHF` donne « uf » |
+| `V E A F` | une lettre par mot : pause anormale entre les lettres (« VH … F ») |
+| `V-E-A-F` | **retenue** : `UHF` et `VHF` sont parfaits. Limites connues : une voyelle suivie d'une lettre qui commence par une voyelle se lie (`I-L-S` → « yèlès ») ; `VEAF` sonne « vaf », d'où le conseil d'éviter ce sigle dans les messages pour le moment ; `JTAC` passe par le lexique (« jitac ») |
+| `V.E.A.F` | rejetée à l'écoute : « vaf », « vachef » |
+
+Une coordonnée se dit lentement, pour laisser au pilote le temps de noter (décision de David du 2026-12-07).
+La passerelle synthétise chaque symbole à part, retire le silence que Piper met autour, et recolle les morceaux avec un silence :
+
+| Où | Défaut | Réglage |
+|---|---|---|
+| entre deux symboles d'un même groupe (« trois », « zéro ») | 0,25 s | `pause_symbol` |
+| entre deux groupes : hémisphère, degrés, minutes, décimales, secondes ; et avant et après la coordonnée | 0,375 s | `pause_group` |
+| entre la latitude et la longitude | 0,75 s | `pause_lat_lon` |
+
+`N30°33.345 E032°45.444` : « Nord » · « trois · zéro · degrés » · « trois · trois · minutes » · « décimale · trois · quatre · cinq » ‖ « Èst » · …, soit 19,6 s à l'antenne pour « Cible en N30°33.345 E032°45.444, au sol. », au lieu de 9,3 s sans pause (mesuré le 2026-12-07).
+Ces défauts sont la moitié des premiers réglages (0,5 / 0,75 / 1,5 s), jugés trop lents à l'écoute par David le 2026-12-07.
+Un silence réglé à 0 laisse le texte d'un seul tenant à cet endroit.
+Le silence de Piper est retiré au-dessous d'un niveau de 300 (sur des fenêtres de 10 ms) au début d'un morceau, et de 60 seulement à la fin : l'explosion d'une consonne finale (le k de « cinq ») est faible, et un seuil de 300 la coupait (`SILENCE_END_RMS`, `src/srs_gateway/tts.py`).
+Les fréquences et les autres nombres n'ont pas de silence.
+
+`[speech]` dans la configuration :
+
+- `words` : sigles dits comme un mot. La liste du fichier remplace celle par défaut : `SEAD`, `JTAC`, `NOTAM`, `OK`, `AWACS`, `BREAK`, `STOP`, `PAN`, `ROGER`, `WILCO`, `COPY`, `CHECK`, `CLEAR`, `ABORT`, `HOLD`, `BRA`, `BOGEY`, `CLEAN`, `FENCE`, `ANGEL`, `TALLY`, `BLIND`, `BINGO`, `JOKER`, `MERGE`, `SPIKE`, `NAKED`, `GROUP`, `LEAD`, `TRAIL`, `HOT`, `COLD`, `BEAM`, `DRAG`, `CAP`. Un mot de 6 lettres ou plus n'est jamais épelé, il n'a pas besoin d'y être (`MAYDAY`, `SPLASH`).
+- `pause_symbol`, `pause_group`, `pause_lat_lon` : les silences d'une coordonnée, en secondes, de 0 à 10.
+- `[speech.lexicon]` : remplacements mot pour mot, appliqués avant la règle, pour imposer une prononciation. Par défaut : `JTAC = "jitac"`. Une section dans le fichier remplace ce défaut en entier. Le texte de remplacement passe ensuite par la règle.
 
 ### Canaux et connexions
 

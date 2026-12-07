@@ -8,10 +8,12 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .radio_speech import DEFAULT_LEXICON, DEFAULT_PAUSES, DEFAULT_WORDS, Pause, RadioSpeech
+
 ENV_CONFIG = "SRS_GATEWAY_CONFIG"
 ENV_API_KEY = "SRS_GATEWAY_API_KEY"
 DEFAULT_CONFIG = Path("config.toml")
-DEFAULT_VOICE = "en_GB-cori-medium"
+DEFAULT_VOICE = "fr_FR-siwis-medium"
 MIN_KEY_LENGTH = 16
 
 _VOICE_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -62,10 +64,11 @@ class Settings:
     cache_dir: Path = Path("cache")
     cache_max_mb: int = 200
     default_voice: str = DEFAULT_VOICE
-    allowed_voices: list[str] = field(default_factory=lambda: [DEFAULT_VOICE, "fr_FR-siwis-medium"])
+    allowed_voices: list[str] = field(default_factory=lambda: [DEFAULT_VOICE, "en_GB-cori-medium"])
     tts_threads: int = 1
     opus_library: str | None = None
     limits: Limits = field(default_factory=Limits)
+    speech: RadioSpeech = field(default_factory=RadioSpeech.create)
     log_level: str = "INFO"
 
     def server(self, srs_port: int) -> ServerConfig | None:
@@ -107,6 +110,33 @@ def _non_negative_int(value, what: str) -> int:
     return value
 
 
+# Clés de [speech] pour les silences d'une coordonnée, en secondes.
+PAUSE_KEYS = {"pause_symbol": Pause.SYMBOL, "pause_group": Pause.GROUP, "pause_lat_lon": Pause.LAT_LON}
+MAX_PAUSE_S = 10.0
+
+
+def _speech(raw: dict) -> RadioSpeech:
+    """Section [speech] : sigles dits comme un mot (`words`), remplacements (`[speech.lexicon]`),
+    silences d'une coordonnée (`pause_symbol`, `pause_group`, `pause_lat_lon`)."""
+    if not isinstance(raw, dict):
+        raise ConfigError("[speech] doit être une section")
+    words = raw.get("words", list(DEFAULT_WORDS))
+    if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() for w in words):
+        raise ConfigError("speech.words doit être une liste de mots")
+    lexicon = raw.get("lexicon", DEFAULT_LEXICON)
+    if not isinstance(lexicon, dict) or not all(
+        isinstance(k, str) and k.strip() and isinstance(v, str) for k, v in lexicon.items()
+    ):
+        raise ConfigError("speech.lexicon doit associer un mot à un texte")
+    pauses = {}
+    for key, pause in PAUSE_KEYS.items():
+        value = raw.get(key, DEFAULT_PAUSES[pause])
+        if not isinstance(value, int | float) or isinstance(value, bool) or not 0 <= value <= MAX_PAUSE_S:
+            raise ConfigError(f"speech.{key} doit être un nombre de secondes entre 0 et {MAX_PAUSE_S:g}")
+        pauses[pause] = float(value)
+    return RadioSpeech.create([w.strip() for w in words], {k.strip(): v for k, v in lexicon.items()}, pauses)
+
+
 def load_settings(path: Path | None = None) -> Settings:
     """Lit la configuration. Chemin : argument, sinon `SRS_GATEWAY_CONFIG`, sinon `./config.toml`."""
     path = path or Path(os.environ.get(ENV_CONFIG) or DEFAULT_CONFIG)
@@ -137,7 +167,7 @@ def load_settings(path: Path | None = None) -> Settings:
         p = Path(value) if value else default
         return p if p.is_absolute() else base / p
 
-    allowed = list(tts.get("allowed_voices", [DEFAULT_VOICE, "fr_FR-siwis-medium"]))
+    allowed = list(tts.get("allowed_voices", [DEFAULT_VOICE, "en_GB-cori-medium"]))
     default_voice = tts.get("default_voice", DEFAULT_VOICE)
     for v in [*allowed, default_voice]:
         if not isinstance(v, str) or not _VOICE_NAME.match(v):
@@ -198,5 +228,6 @@ def load_settings(path: Path | None = None) -> Settings:
         tts_threads=_positive_int(tts.get("threads", 1), "tts.threads"),
         opus_library=raw.get("opus", {}).get("library") or None,
         limits=limits,
+        speech=_speech(raw.get("speech", {})),
         log_level=str(gateway.get("log_level", "INFO")).upper(),
     )

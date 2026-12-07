@@ -23,14 +23,16 @@ Licence : GPL-3.0 (voir `LICENSE`).
   Détail et raisons : [docs/API.md](docs/API.md), « Précisions de l'implémentation ».
 - File bornée par canal et par serveur (`max_queue`, 20 par défaut) : au-delà, réponse 429.
 - Synthèse Piper sur un seul thread, cache disque des messages déjà dits (même texte, même voix).
+- Règle « parler radio » pour les voix françaises : sigles épelés, nombres, fréquences et coordonnées dits selon la phraséologie de la DGAC (« unité », « décimale »).
+  Détail, sources et réglages (`[speech]`) : [docs/API.md](docs/API.md), « Parler radio ».
 - API HTTP : `POST /say`, `POST /play`, `GET /health`, avec une clé en en-tête `X-API-Key`.
 
 ## Choix techniques
 
 | Sujet | Choix | Raison |
 |---|---|---|
-| Voix par défaut | `en_GB-cori-medium` (Piper) | L'exe actuel parle en `en-GB`, voix féminine, par défaut. Cori est une voix féminine britannique de qualité medium, entraînée sur des enregistrements LibriVox du domaine public (jeu de données Hi-Fi TTS, licence CC BY 4.0). |
-| Voix française | `fr_FR-siwis-medium` | Celle du spike S1. |
+| Voix par défaut | `fr_FR-siwis-medium` (Piper) | Les messages de VEAF sont en français, et la règle « parler radio » ne s'applique qu'aux voix françaises. Celle du spike S1. |
+| Voix anglaise | `en_GB-cori-medium` | Le défaut de l'exe actuel (`en-GB`, voix féminine). Cori est une voix féminine britannique de qualité medium, entraînée sur des enregistrements LibriVox du domaine public (jeu de données Hi-Fi TTS, licence CC BY 4.0). Choisie par `voice`. |
 | Rééchantillonnage | Filtre polyphase à sinus cardinal fenêtré, en NumPy | Piper sort du 22 050 Hz, SRS veut du 16 kHz. Même méthode que `scipy.signal.resample_poly`, sans ajouter SciPy. Écart à une sinusoïde idéale < 1 %, repliement atténué de plus de 40 dB (tests). |
 | Décodage MP3/OGG | `ffmpeg` du système | Paquet Debian compilé pour le x86-64 de base : sûr sur le CPU kvm64 de docker2, contrairement à une roue pip dont on ne connaît pas les options de compilation. Décode MP3, Vorbis et Opus, et rééchantillonne en 16 kHz mono en un seul passage. Le format est imposé (`-f mp3` ou `-f ogg`) d'après les premiers octets : ffmpeg ne devine aucun autre format. |
 | Opus | `libopus0` du système, par ctypes | Même réglage que SRS : 16 kHz, mono, mode VoIP, trames de 40 ms. |
@@ -140,12 +142,48 @@ Rien n'est déployé par ce dépôt. Le déploiement est fait par la session ou 
 `Dockerfile` : base `python:3.12-slim`, `libopus0` et `ffmpeg` de Debian, versions figées, utilisateur sans droits.
 `docker-compose.yml` : exemple pour docker2.
 
-- Port HTTP interne `8080` (`listen_port` ; le contrôle de santé de l'image suit ce réglage), publié sur `127.0.0.1:8090` : seul le proxy HTTPS (Caddy) de docker2 doit l'atteindre, filtré sur l'adresse de la machine DCS (`docs/ETUDE.md` §8.2).
+- Port HTTP interne `8080` (`listen_port` ; le contrôle de santé de l'image suit ce réglage), publié sur `127.0.0.1:8090` pour un contrôle depuis docker2 lui-même.
 - Volume `/data` : voix (`/data/voices`) et cache (`/data/cache`).
 - `config.toml` monté en lecture seule sur `/config/config.toml` ; clé dans un fichier `.env` à côté du compose (hors git).
 - Bornes : 1 CPU, 1 Go de mémoire. Mesure locale : environ 460 Mo avec les deux voix chargées.
 
-Étapes, dans le dossier du compose sur docker2 :
+### Exposition HTTPS
+
+Le proxy de docker2 est `nginx-proxy`, avec `acme-companion` pour les certificats Let's Encrypt.
+La passerelle y est exposée sous `https://docker2.veaf.org`.
+Le proxy atteint le conteneur par le réseau Docker externe `webproxy`, sur son port interne `8080`.
+
+Ces réglages vont dans un `docker-compose.override.yml` à côté du compose, hors git :
+
+```yaml
+services:
+  srs-gateway:
+    environment:
+      VIRTUAL_HOST: docker2.veaf.org
+      VIRTUAL_PORT: "8080"
+      LETSENCRYPT_HOST: docker2.veaf.org
+    networks:
+      - default
+      - webproxy
+
+networks:
+  webproxy:
+    external: true
+```
+
+Seule la machine DCS a le droit d'appeler la passerelle (`docs/ETUDE.md` §8.2).
+Le filtre est un fichier du proxy, `vhost.d/docker2.veaf.org`, que `nginx-proxy` inclut dans le bloc `server` de ce nom :
+
+```nginx
+allow <adresse IP de la machine DCS>;
+deny all;
+```
+
+Ni la clé ni l'adresse IP ne vont dans le dépôt.
+
+### Étapes
+
+Dans le dossier du compose sur docker2 :
 
 1. Construire l'image : `docker compose build`.
 2. Vérifier qu'elle démarre sur le CPU kvm64 (NumPy, onnxruntime, libopus) :
