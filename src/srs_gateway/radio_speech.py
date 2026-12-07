@@ -69,8 +69,10 @@ _AROUND_PAUSE_RE = re.compile(" ?([\x01\x02\x03]) ?")
 
 # Un chiffre dit seul (numéro, coordonnée, fréquence). Le 5 est donné à Piper en phonèmes, k doublé :
 # la voix fr_FR-siwis dit le k final de « cinq » quatre fois plus faible que celui de « lac », et on
-# entend « sein ». Choisi à l'écoute par David le 2026-12-07 (`docs/API.md`, « Parler radio »).
-FIVE = "[[ sˈɛ̃kk ]]"
+# entend « sein ». Accent secondaire `ˌ` : avec l'accent tonique `ˈ`, la voix le disait 4 demi-tons plus
+# haut que les autres chiffres, « comme si elle le criait ». Choisi à l'écoute par David le 2026-12-07
+# (WAV 92 ; `docs/API.md`, « Parler radio »).
+FIVE = "[[ sˌɛ̃kk ]]"
 DIGITS = ("zéro", "unité", "deux", "trois", "quatre", FIVE, "six", "sept", "huit", "neuf")
 
 # Sigles dits comme un mot : SEAD et JTAC (décision de David), NOTAM (manuel §1-D), OK et AWACS (usage).
