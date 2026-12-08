@@ -35,6 +35,7 @@ Licence : GPL-3.0 (voir `LICENSE`).
 - Client web : un membre du site écoute et parle depuis son navigateur, par un WebSocket relayé par le nginx du site.
   Le site demande un ticket à usage unique (`POST /web/tickets`) ; chaque utilisateur web devient un client virtuel SRS, « WEB <pseudo> », que les pilotes voient et entendent.
   La passerelle relaie l'Opus tel quel dans les deux sens, sans le décoder.
+  Elle donne aussi au navigateur la liste des pilotes humains connectés à SRS, avec leurs radios : le site peut ainsi « suivre un pilote » (ses radios prennent les fréquences du pilote, en direct).
   Détail : [docs/API.md](docs/API.md), « Ajout du 2026-12-07 (quinquies) : client web » ; mesure de charge : [docs/ETUDE.md](docs/ETUDE.md), §13.
 
 ## Choix techniques

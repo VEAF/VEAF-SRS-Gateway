@@ -283,7 +283,7 @@ async def test_websocket_guard_watch_and_multi_transmission(stack):
     token = await get_ticket(client, srs.port)
     async with await open_ws(ws_url, token) as ws:
         hello = await recv_json(ws, "hello")
-        assert hello["protocol"] == 2 and hello["max_tx_frequencies"] == 4
+        assert hello["protocol"] == 3 and hello["max_tx_frequencies"] == 4
         radios = [{"freq_mhz": 251.0, "guard_mhz": 243.0}, {"freq_mhz": 30.0, "modulation": "FM"}]
         await ws.send(json.dumps({"type": "tune", "coalition": 2, "radios": radios}))
         assert (await recv_json(ws, "tuned"))["radios"][0]["guard_mhz"] == 243.0

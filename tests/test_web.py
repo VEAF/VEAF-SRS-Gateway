@@ -22,6 +22,7 @@ from srs_gateway.web import (
     DOWN_HEADER,
     FRAME_VOICE,
     FRAME_VOICE_MULTI,
+    PILOTS_MIN_INTERVAL_S,
     UP_HEADER,
     UP_MULTI_HEADER,
     TicketFilter,
@@ -776,7 +777,7 @@ async def test_uplink_multi_checked_and_frozen(hub):
     h.config = WebConfig(max_sessions=3, max_sessions_per_server=2, max_tx_frequencies=2)
     radios = ((251.0, "AM"), (30.0, "FM"), (124.0, "AM", 121.5))
     session, sock = await open_session(h, srs.port, radios=radios)
-    assert sock.texts[0]["max_tx_frequencies"] == 2 and sock.texts[0]["protocol"] == 2
+    assert sock.texts[0]["max_tx_frequencies"] == 2 and sock.texts[0]["protocol"] == 3
     await session.on_bytes(up_multi(0b0111))
     assert sock.of("tx_denied")[-1] == {"type": "tx_denied", "radio": 0, "reason": "too_many"}
     session._tx.last -= 1
@@ -806,3 +807,74 @@ async def test_uplink_on_guard_with_right(hub):
     await srs.wait_for(lambda: len(srs.voice) == 1)
     assert sock.of("tx_denied") == []
     assert srs.voice[0].packet.frequencies == (F251, F243)
+
+
+# --------------------------------------------------------------------------- pilotes suivables
+
+
+def pilot_state(guid, freq=251e6, sec=243e6, name="Zip", coalition=2):
+    radios = [{"freq": 1.0, "modulation": 3, "secFreq": 1.0, "enc": False} for _ in range(11)]
+    radios[1] = {"freq": freq, "modulation": 0, "secFreq": sec, "enc": False, "Name": ""}
+    return {"ClientGuid": guid, "Name": name, "Coalition": coalition,
+            "RadioInfo": {"radios": radios, "unit": "F-16C_50", "unitId": 16777729}}  # fmt: skip
+
+
+async def test_pilots_sent_after_hello_then_on_change(hub):
+    h, rx, srs = hub
+    rx._on_message({"MsgType": int(MsgType.RADIO_UPDATE), "Client": pilot_state(PILOT)})
+    session, sock = await open_session(h, srs.port, radios=None)
+    assert [t["type"] for t in sock.texts[:2]] == ["hello", "pilots"]
+    (pilot,) = sock.of("pilots")[0]["pilots"]
+    assert pilot["id"] == PILOT and pilot["radios"][0]["freq_mhz"] == 251.0
+    # Rien de neuf : rien n'est renvoyé
+    await session.send_pilots()
+    assert len(sock.of("pilots")) == 1
+    # Le pilote change de fréquence : la boucle de descente envoie la nouvelle liste
+    rx._on_message({"MsgType": int(MsgType.RADIO_UPDATE), "Client": pilot_state(PILOT, freq=282.2e6)})
+    session._pilots_sent_at -= PILOTS_MIN_INTERVAL_S  # la fenêtre d'envoi est passée
+    pump = asyncio.create_task(session.pump())
+    try:
+        await until(lambda: len(sock.of("pilots")) == 2)
+    finally:
+        pump.cancel()
+    assert sock.of("pilots")[1]["pilots"][0]["radios"][0]["freq_mhz"] == 282.2
+
+
+async def test_web_users_never_listed_as_pilots(hub):
+    """Le client virtuel d'un autre utilisateur web, rediffusé par le serveur, n'est pas un pilote."""
+    h, rx, srs = hub
+    other, _ = await open_session(h, srs.port, user="7", nickname="Mitch")
+    rx._on_message({"MsgType": int(MsgType.RADIO_UPDATE), "Client": other.state()})
+    _, sock = await open_session(h, srs.port, radios=None)
+    assert sock.of("pilots")[0]["pilots"] == []
+
+
+async def test_pilots_sent_at_most_once_a_second_last_state_kept(hub):
+    """Une molette tournée : plusieurs RADIO_UPDATE dans la seconde, une seule liste, puis le dernier état."""
+    h, rx, srs = hub
+    now = [100.0]
+    session, sock = await open_session(h, srs.port, radios=None)
+    session._clock = lambda: now[0]
+    session._pilots_sent_at = now[0]
+    for freq in (251.1e6, 251.2e6, 251.3e6):
+        rx._on_message({"MsgType": int(MsgType.RADIO_UPDATE), "Client": pilot_state(PILOT, freq=freq)})
+        await session.send_pilots()
+        now[0] += 0.2
+    assert len(sock.of("pilots")) == 1  # celle du hello
+    now[0] += 0.5
+    await session.send_pilots()
+    assert len(sock.of("pilots")) == 2
+    assert sock.of("pilots")[1]["pilots"][0]["radios"][0]["freq_mhz"] == 251.3
+
+
+async def test_pilots_guard_kept_only_when_a_tune_accepts_it(hub):
+    """La liste envoyée se reprend telle quelle : une veille hors des gardes configurées est retirée."""
+    h, rx, srs = hub
+    rx._on_message({"MsgType": int(MsgType.RADIO_UPDATE), "Client": pilot_state(PILOT, sec=251e6)})
+    session, sock = await open_session(h, srs.port, radios=None)
+    (pilot,) = sock.of("pilots")[0]["pilots"]
+    assert pilot["radios"][0]["guard_mhz"] is None
+    keys = ("freq_mhz", "modulation", "guard_mhz")
+    tune = {"type": "tune", "coalition": 2, "radios": [{k: r[k] for k in keys} for r in pilot["radios"]]}
+    await session.on_text(json.dumps(tune))
+    assert sock.of("error") == [] and sock.of("tuned")

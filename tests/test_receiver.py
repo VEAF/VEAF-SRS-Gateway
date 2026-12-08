@@ -282,3 +282,263 @@ async def test_async_for_ends_when_closed(rx):
 
     await asyncio.wait_for(consume(), 1)
     assert seen == [1]
+
+
+# --------------------------------------------------------------------------- pilotes suivables
+
+
+def srs_radio(freq=1.0, modulation=3, sec=1.0, enc=False, name=""):
+    """Une radio telle que SRS 2.4.1.0 la rediffuse (relevé sur un vrai serveur : champs, entiers en Hz)."""
+    return {
+        "IntercomUnitId": 0,
+        "Model": "",
+        "Name": name,
+        "enc": enc,
+        "encKey": 0,
+        "freq": freq,
+        "modulation": modulation,
+        "retransmit": False,
+        "secFreq": sec,
+    }
+
+
+def radio_client(guid, name="Zip", coalition=2, unit="F-16C_50", unit_id=16777729, radios=None, **extra):
+    """Un client tel que le serveur SRS le rediffuse dans RADIO_UPDATE et SYNC."""
+    radios = (
+        radios if radios is not None else {1: srs_radio(251e6, 0, 243e6), 2: srs_radio(124e6, 0, 121.5e6)}
+    )
+    listed = [srs_radio(100, 2) if i == 0 else radios.get(i, srs_radio()) for i in range(11)]
+    return {
+        "ClientGuid": guid,
+        "Name": name,
+        "Coalition": coalition,
+        "AllowRecord": False,
+        "Seat": 0,
+        "RadioInfo": {
+            "ambient": {"abType": "", "vol": 1},
+            "iff": {
+                "control": 0,
+                "mic": -1,
+                "mode1": 0,
+                "mode2": -1,
+                "mode3": 0,
+                "mode4": False,
+                "status": 0,
+            },
+            "radios": listed,
+            "unit": unit,
+            "unitId": unit_id,
+        },
+        **extra,
+    }
+
+
+def radio_update(client) -> dict:
+    return {"MsgType": int(MsgType.RADIO_UPDATE), "Client": client, "Version": "2.4.1.0"}
+
+
+def test_radio_update_read_into_pilots(rx):
+    """Radio 0 (intercom) et radios coupées absentes ; garde lue dans secFreq ; liste par coalition."""
+    rx._on_message(radio_update(radio_client(PILOT)))
+    rx._on_message(
+        radio_update(
+            radio_client(
+                WINGMAN,
+                name="Mitch",
+                coalition=1,
+                unit="Su-27",
+                unit_id=16777800,
+                radios={3: srs_radio(30e6, 1, 1.0, name="R-800")},
+            )
+        )
+    )
+    assert rx.pilots() == [
+        {
+            "id": PILOT,
+            "name": "Zip",
+            "coalition": 2,
+            "unit": "F-16C_50",
+            "radios": [
+                {
+                    "index": 1,
+                    "freq_mhz": 251.0,
+                    "modulation": "AM",
+                    "guard_mhz": 243.0,
+                    "encrypted": False,
+                    "name": "",
+                },
+                {
+                    "index": 2,
+                    "freq_mhz": 124.0,
+                    "modulation": "AM",
+                    "guard_mhz": 121.5,
+                    "encrypted": False,
+                    "name": "",
+                },
+            ],
+        },
+        {
+            "id": WINGMAN,
+            "name": "Mitch",
+            "coalition": 1,
+            "unit": "Su-27",
+            "radios": [
+                {
+                    "index": 3,
+                    "freq_mhz": 30.0,
+                    "modulation": "FM",
+                    "guard_mhz": None,
+                    "encrypted": False,
+                    "name": "R-800",
+                },
+            ],
+        },
+    ]
+
+
+def test_metadata_update_keeps_radios(rx):
+    """Un UPDATE (position, nom) arrive sans RadioInfo : les radios connues restent."""
+    rx._on_message(radio_update(radio_client(PILOT)))
+    rx._on_message(
+        {
+            "MsgType": int(MsgType.UPDATE),
+            "Client": {
+                "ClientGuid": PILOT,
+                "Name": "Zip 1",
+                "Coalition": 2,
+                "LatLngPosition": {"lat": 42.0, "lng": 41.0, "alt": 1000},
+                "GatewayClient": False,
+            },
+        }
+    )
+    (pilot,) = rx.pilots()
+    assert pilot["name"] == "Zip 1" and [r["freq_mhz"] for r in pilot["radios"]] == [251.0, 124.0]
+
+
+def test_pilot_frequency_change_followed(rx):
+    rx._on_message(radio_update(radio_client(PILOT)))
+    version = rx.pilots_version
+    rx._on_message(radio_update(radio_client(PILOT, radios={1: srs_radio(282.2e6, 0, 243e6)})))
+    assert rx.pilots_version == version + 1
+    assert [r["freq_mhz"] for r in rx.pilots()[0]["radios"]] == [282.2]
+
+
+def test_pilots_version_ignores_movement(rx):
+    rx._on_message(radio_update(radio_client(PILOT)))
+    version = rx.pilots_version
+    for lat in (42.0, 42.1):
+        rx._on_message(
+            {
+                "MsgType": int(MsgType.UPDATE),
+                "Client": {
+                    "ClientGuid": PILOT,
+                    "Name": "Zip",
+                    "Coalition": 2,
+                    "LatLngPosition": {"lat": lat, "lng": 41.0, "alt": 1000},
+                },
+            }
+        )
+    rx._on_message(radio_update(radio_client(PILOT)))  # rediffusion périodique, rien n'a changé
+    assert rx.pilots_version == version
+
+
+def test_disconnect_and_sync_update_pilots(rx):
+    rx._on_message(radio_update(radio_client(PILOT)))
+    version = rx.pilots_version
+    rx._on_message({"MsgType": int(MsgType.CLIENT_DISCONNECT), "Client": {"ClientGuid": PILOT}})
+    assert rx.pilots() == [] and rx.pilots_version == version + 1
+    rx._on_message({"MsgType": int(MsgType.SYNC), "Clients": [radio_client(WINGMAN, name="Mitch")]})
+    assert [p["name"] for p in rx.pilots()] == ["Mitch"]
+
+
+@pytest.mark.parametrize(
+    "client",
+    [
+        # place sans avion : le script DCS de SRS envoie le nom de la place et un unitId à partir de 100000001
+        radio_client(PILOT, unit="Spectator", unit_id=100000001),
+        radio_client(PILOT, unit="Game-Master", unit_id=100000001),
+        # AWACS externe du client SRS, client externe (ExternalAudio : unit vide), nos propres clients
+        radio_client(PILOT, unit="EAM", unit_id=100000002),
+        radio_client(PILOT, unit="", unit_id=100000),
+        radio_client(PILOT, unit="EXTERNAL", unit_id=100000),
+        radio_client(PILOT, unit="WEB", unit_id=100000),
+        # dans un avion mais sans radio AM ou FM réglée (radios coupées, ou SATCOM seule)
+        radio_client(PILOT, radios={}),
+        radio_client(PILOT, radios={1: srs_radio(251e6, 5)}),
+    ],
+    ids=[
+        "spectateur",
+        "maitre-du-jeu",
+        "eam",
+        "externe",
+        "external",
+        "web",
+        "sans-radio",
+        "satcom",
+    ],
+)
+def test_not_followable(rx, client):
+    rx._on_message(radio_update(client))
+    assert rx.pilots() == []
+
+
+def test_other_gateway_client_stays_excluded_after_radio_update(rx):
+    """`GatewayClient` n'est vrai que dans le SYNC : le RADIO_UPDATE rediffusé ensuite (sans le drapeau) et
+    l'UPDATE de métadonnées ne font pas d'un client virtuel d'une autre passerelle un pilote."""
+    rx._on_message({"MsgType": int(MsgType.SYNC), "Clients": [radio_client(PILOT, GatewayClient=True)]})
+    assert rx.pilots() == []
+    rx._on_message(radio_update(radio_client(PILOT)))
+    metadata = {"ClientGuid": PILOT, "Name": "Zip", "Coalition": 2}
+    rx._on_message({"MsgType": int(MsgType.UPDATE), "Client": metadata})
+    rx._on_message(radio_update(radio_client(PILOT, radios={1: srs_radio(282e6, 0)})))
+    assert rx.pilots() == []
+
+
+def test_pilots_ready_for_a_tune(rx):
+    """Avec les gardes et le nombre de radios du client web, la liste se reprend telle quelle dans un `tune` :
+    veille FM ou hors des gardes retirée, radios en trop coupées."""
+    rx._on_message(
+        radio_update(
+            radio_client(
+                PILOT,
+                unit="AH-6J",
+                radios={
+                    1: srs_radio(251e6, 0, 243e6),
+                    2: srs_radio(124e6, 0, 251e6),  # veille hors des gardes
+                    3: srs_radio(30e6, 1, 40.5e6),  # veille FM (ARC-182)
+                    4: srs_radio(133e6, 0, 121.5e6),
+                },
+            )
+        )
+    )
+    (raw,) = rx.pilots()
+    assert [r["guard_mhz"] for r in raw["radios"]] == [243.0, 251.0, 40.5, 121.5]
+    (pilot,) = rx.pilots(guards_mhz=(243.0, 121.5), max_radios=3)
+    radios = [(r["freq_mhz"], r["guard_mhz"]) for r in pilot["radios"]]
+    assert radios == [(251.0, 243.0), (124.0, None), (30.0, None)]
+
+
+def test_own_connections_and_virtual_clients_not_followable(rx):
+    """Même déguisés en pilote, les GUID de la passerelle (écoute, TTS, web) ne sont jamais proposés."""
+    web = short_guid()
+    rx._virtual[web] = {}
+    for guid in (OURS, rx.conn.guid, web):
+        rx._on_message(radio_update(radio_client(guid)))
+    assert rx.pilots() == []
+
+
+def test_malformed_radio_info_ignored(rx):
+    client = radio_client(PILOT)
+    client["RadioInfo"]["radios"] = [
+        None,
+        "x",
+        {"freq": "251", "modulation": 0},
+        {"freq": True, "modulation": 0},
+        {"freq": 251e6, "modulation": 0},
+    ]
+    rx._on_message(radio_update(client))
+    (pilot,) = rx.pilots()
+    assert [r["index"] for r in pilot["radios"]] == [4]
+    client["RadioInfo"] = {"radios": "nope", "unit": 3, "unitId": "1"}
+    rx._on_message(radio_update(client))
+    assert rx.pilots() == []
