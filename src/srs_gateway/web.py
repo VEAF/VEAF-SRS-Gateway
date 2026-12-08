@@ -76,6 +76,10 @@ DEDUP_SIZE = 512  # (GUID d'origine, n° de paquet) déjà relayés, par session
 # Chaque redéclaration (retrait puis déclaration) est diffusée à tous les pilotes du serveur : au plus une
 # toutes les 5 s par session ; les réglages faits entre-temps partent ensemble dans la suivante.
 REDECLARE_MIN_S = 5.0
+# Entre deux listes `pilots` à une même session : une molette tournée dans le cockpit fait plusieurs
+# RADIO_UPDATE par seconde, chacun pour toutes les sessions. Le dernier état part à la fin de la fenêtre
+# (boucle de `pump`).
+PILOTS_MIN_INTERVAL_S = 1.0
 
 # Le navigateur quitte sans prévenir : un envoi en cours lève l'une de ces exceptions.
 DISCONNECTED = (WebSocketDisconnect, WebSocketDisconnected, OSError)
@@ -281,6 +285,7 @@ class WebSession:
         self._closed = False
         self.expired = False  # durée maximale atteinte : fermeture imminente
         self._pilots_sent = -1  # `pilots_version` de la réception à la dernière liste envoyée
+        self._pilots_sent_at = -PILOTS_MIN_INTERVAL_S  # horloge du dernier envoi
 
     # ------------------------------------------------------------------ cycle de vie
 
@@ -319,11 +324,16 @@ class WebSession:
         await self.send_pilots()
 
     async def send_pilots(self) -> None:
-        """Envoie la liste des pilotes suivables si elle a changé depuis le dernier envoi (protocole 3)."""
+        """Envoie la liste des pilotes suivables si elle a changé depuis le dernier envoi (protocole 3), au
+        plus une fois par `PILOTS_MIN_INTERVAL_S` : un changement retenu part au passage suivant de `pump`.
+        """
         version = self.receiver.pilots_version
-        if version != self._pilots_sent:
-            self._pilots_sent = version
-            await self.send_json({"type": "pilots", "pilots": self.receiver.pilots()})
+        if version == self._pilots_sent or self._clock() - self._pilots_sent_at < PILOTS_MIN_INTERVAL_S:
+            return
+        self._pilots_sent = version
+        self._pilots_sent_at = self._clock()
+        pilots = self.receiver.pilots(self.config.guard_frequencies_mhz, self.config.max_radios)
+        await self.send_json({"type": "pilots", "pilots": pilots})
 
     async def close(self) -> None:
         if self._closed:
@@ -353,7 +363,7 @@ class WebSession:
             if self.receiver.connected != connected:
                 connected = self.receiver.connected
                 await self.send_json({"type": "status", "connected": connected})
-            # Un pilote suivi a changé de fréquence : le navigateur le sait au plus une seconde après
+            # Un pilote suivi a changé de fréquence : le navigateur le sait une à deux secondes après
             await self.send_pilots()
             if heard is not None:
                 await self.relay(heard)

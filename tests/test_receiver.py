@@ -462,8 +462,6 @@ def test_disconnect_and_sync_update_pilots(rx):
         radio_client(PILOT, unit="", unit_id=100000),
         radio_client(PILOT, unit="EXTERNAL", unit_id=100000),
         radio_client(PILOT, unit="WEB", unit_id=100000),
-        # client virtuel d'une autre passerelle
-        radio_client(PILOT, GatewayClient=True),
         # dans un avion mais sans radio AM ou FM réglée (radios coupées, ou SATCOM seule)
         radio_client(PILOT, radios={}),
         radio_client(PILOT, radios={1: srs_radio(251e6, 5)}),
@@ -475,7 +473,6 @@ def test_disconnect_and_sync_update_pilots(rx):
         "externe",
         "external",
         "web",
-        "passerelle",
         "sans-radio",
         "satcom",
     ],
@@ -483,6 +480,42 @@ def test_disconnect_and_sync_update_pilots(rx):
 def test_not_followable(rx, client):
     rx._on_message(radio_update(client))
     assert rx.pilots() == []
+
+
+def test_other_gateway_client_stays_excluded_after_radio_update(rx):
+    """`GatewayClient` n'est vrai que dans le SYNC : le RADIO_UPDATE rediffusé ensuite (sans le drapeau) et
+    l'UPDATE de métadonnées ne font pas d'un client virtuel d'une autre passerelle un pilote."""
+    rx._on_message({"MsgType": int(MsgType.SYNC), "Clients": [radio_client(PILOT, GatewayClient=True)]})
+    assert rx.pilots() == []
+    rx._on_message(radio_update(radio_client(PILOT)))
+    metadata = {"ClientGuid": PILOT, "Name": "Zip", "Coalition": 2}
+    rx._on_message({"MsgType": int(MsgType.UPDATE), "Client": metadata})
+    rx._on_message(radio_update(radio_client(PILOT, radios={1: srs_radio(282e6, 0)})))
+    assert rx.pilots() == []
+
+
+def test_pilots_ready_for_a_tune(rx):
+    """Avec les gardes et le nombre de radios du client web, la liste se reprend telle quelle dans un `tune` :
+    veille FM ou hors des gardes retirée, radios en trop coupées."""
+    rx._on_message(
+        radio_update(
+            radio_client(
+                PILOT,
+                unit="AH-6J",
+                radios={
+                    1: srs_radio(251e6, 0, 243e6),
+                    2: srs_radio(124e6, 0, 251e6),  # veille hors des gardes
+                    3: srs_radio(30e6, 1, 40.5e6),  # veille FM (ARC-182)
+                    4: srs_radio(133e6, 0, 121.5e6),
+                },
+            )
+        )
+    )
+    (raw,) = rx.pilots()
+    assert [r["guard_mhz"] for r in raw["radios"]] == [243.0, 251.0, 40.5, 121.5]
+    (pilot,) = rx.pilots(guards_mhz=(243.0, 121.5), max_radios=3)
+    radios = [(r["freq_mhz"], r["guard_mhz"]) for r in pilot["radios"]]
+    assert radios == [(251.0, 243.0), (124.0, None), (30.0, None)]
 
 
 def test_own_connections_and_virtual_clients_not_followable(rx):

@@ -499,7 +499,8 @@ Format relevé sur un vrai serveur SRS 2.4.1.0 local : fréquences en Hz (entier
 Un client est un pilote qu'on peut suivre quand toutes ces conditions tiennent :
 
 - il n'est pas une connexion de la passerelle (écoute, émetteurs TTS) ni un client web de cette passerelle ;
-- il n'est pas un client virtuel d'une passerelle (`GatewayClient`) ;
+- il n'est pas un client virtuel d'une passerelle (`GatewayClient`).
+  Le serveur ne met ce drapeau que dans le `SYNC`, pas dans les `RADIO_UPDATE` qu'il rediffuse (`ServerSync.SendFullRadioUpdate`) : un client vu passerelle le reste ;
 - son `unit` n'est ni vide (ExternalAudio), ni `EXTERNAL`, `WEB` (nos clients), ni `EAM` (AWACS externe du client SRS) ;
 - son `unitId` est celui d'un avion : entre 1 et 99 999 999, et pas 100000 (clients externes).
   Les places sans avion (spectateur, maître du jeu, commandant, JTAC, observateur) ont un `unitId` à partir de 100000001 (`DCS-SimpleRadioStandalone.lua`) ;
@@ -515,9 +516,12 @@ Message `pilots`, trié par coalition (bleus, rouges, neutres) puis par nom :
 ```
 
 - `id` : le GUID SRS du pilote, que tout client SRS voit déjà.
-- `radios` : ses radios AM et FM réglées ; `index` de 1 à 10 dans SRS ; `guard_mhz` : sa veille (`secFreq`), `null` sans veille.
+- `radios` : ses radios AM et FM réglées, `max_radios` au plus ; `index` de 1 à 10 dans SRS.
+- `guard_mhz` : sa veille (`secFreq`), seulement sur une radio AM et sur une des `guard_frequencies_mhz` ; sinon `null` (pas de veille, veille FM comme les 40,5 MHz de l'ARC-182, ou veille hors des gardes).
+  Ainsi chaque liste `radios` se reprend telle quelle dans un `tune` : une veille que le `tune` refuserait ferait refuser tout le réglage.
 - La liste repart quand un pilote arrive, part, change de nom, de coalition, d'avion ou de réglage radio ; un déplacement ne la renvoie pas.
-  Elle descend au plus une seconde après le message SRS (la boucle de descente la regarde à chaque paquet et au moins une fois par seconde).
+  Elle part au plus une fois par seconde et par session (`PILOTS_MIN_INTERVAL_S`) : une molette tournée dans le cockpit fait plusieurs `RADIO_UPDATE` par seconde.
+  Un changement retenu n'est pas perdu : le dernier état part au passage suivant de la boucle de descente, qui regarde la liste à chaque paquet et au moins une fois par seconde, donc une à deux secondes après le message SRS.
 
 Le suivi lui-même se fait dans le navigateur : il règle ses radios sur celles du pilote par des `tune` ordinaires, à chaque nouvelle liste.
 La passerelle ne garde aucun état de suivi.

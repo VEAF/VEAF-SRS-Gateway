@@ -22,6 +22,7 @@ from srs_gateway.web import (
     DOWN_HEADER,
     FRAME_VOICE,
     FRAME_VOICE_MULTI,
+    PILOTS_MIN_INTERVAL_S,
     UP_HEADER,
     UP_MULTI_HEADER,
     TicketFilter,
@@ -830,6 +831,7 @@ async def test_pilots_sent_after_hello_then_on_change(hub):
     assert len(sock.of("pilots")) == 1
     # Le pilote change de fréquence : la boucle de descente envoie la nouvelle liste
     rx._on_message({"MsgType": int(MsgType.RADIO_UPDATE), "Client": pilot_state(PILOT, freq=282.2e6)})
+    session._pilots_sent_at -= PILOTS_MIN_INTERVAL_S  # la fenêtre d'envoi est passée
     pump = asyncio.create_task(session.pump())
     try:
         await until(lambda: len(sock.of("pilots")) == 2)
@@ -845,3 +847,34 @@ async def test_web_users_never_listed_as_pilots(hub):
     rx._on_message({"MsgType": int(MsgType.RADIO_UPDATE), "Client": other.state()})
     _, sock = await open_session(h, srs.port, radios=None)
     assert sock.of("pilots")[0]["pilots"] == []
+
+
+async def test_pilots_sent_at_most_once_a_second_last_state_kept(hub):
+    """Une molette tournée : plusieurs RADIO_UPDATE dans la seconde, une seule liste, puis le dernier état."""
+    h, rx, srs = hub
+    now = [100.0]
+    session, sock = await open_session(h, srs.port, radios=None)
+    session._clock = lambda: now[0]
+    session._pilots_sent_at = now[0]
+    for freq in (251.1e6, 251.2e6, 251.3e6):
+        rx._on_message({"MsgType": int(MsgType.RADIO_UPDATE), "Client": pilot_state(PILOT, freq=freq)})
+        await session.send_pilots()
+        now[0] += 0.2
+    assert len(sock.of("pilots")) == 1  # celle du hello
+    now[0] += 0.5
+    await session.send_pilots()
+    assert len(sock.of("pilots")) == 2
+    assert sock.of("pilots")[1]["pilots"][0]["radios"][0]["freq_mhz"] == 251.3
+
+
+async def test_pilots_guard_kept_only_when_a_tune_accepts_it(hub):
+    """La liste envoyée se reprend telle quelle : une veille hors des gardes configurées est retirée."""
+    h, rx, srs = hub
+    rx._on_message({"MsgType": int(MsgType.RADIO_UPDATE), "Client": pilot_state(PILOT, sec=251e6)})
+    session, sock = await open_session(h, srs.port, radios=None)
+    (pilot,) = sock.of("pilots")[0]["pilots"]
+    assert pilot["radios"][0]["guard_mhz"] is None
+    keys = ("freq_mhz", "modulation", "guard_mhz")
+    tune = {"type": "tune", "coalition": 2, "radios": [{k: r[k] for k in keys} for r in pilot["radios"]]}
+    await session.on_text(json.dumps(tune))
+    assert sock.of("error") == [] and sock.of("tuned")

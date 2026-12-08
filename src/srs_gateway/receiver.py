@@ -474,17 +474,19 @@ class ServerReceiver:
         name = c.get("Name")
         coalition = c.get("Coalition")
         peer = _Peer(name if isinstance(name, str) else "", coalition if isinstance(coalition, int) else 0)
-        peer.gateway_client = c.get("GatewayClient") is True
+        old = self.directory.get(guid)
+        # `GatewayClient` n'est vrai que dans le SYNC : le serveur ne le recopie pas dans les RADIO_UPDATE
+        # qu'il rediffuse (`ServerSync.SendFullRadioUpdate`). Un client vu passerelle le reste.
+        peer.gateway_client = c.get("GatewayClient") is True or (old is not None and old.gateway_client)
         radio_info = c.get("RadioInfo")
         if isinstance(radio_info, dict):
             unit, unit_id = radio_info.get("unit"), radio_info.get("unitId")
             peer.unit = unit if isinstance(unit, str) else ""
             peer.unit_id = unit_id if isinstance(unit_id, int) and not isinstance(unit_id, bool) else 0
             peer.radios = _read_radios(radio_info)
-        elif (old := self.directory.get(guid)) is not None:
+        elif old is not None:
             # UPDATE : métadonnées seules, le serveur a retiré les radios du message
             peer.unit, peer.unit_id, peer.radios = old.unit, old.unit_id, old.radios
-            peer.gateway_client = peer.gateway_client or old.gateway_client
         self.directory[guid] = peer
 
     # ------------------------------------------------------------------ pilotes suivables
@@ -503,8 +505,26 @@ class ServerReceiver:
             and bool(peer.radios)
         )
 
-    def pilots(self) -> list[dict]:
-        """Les pilotes qu'un client web peut suivre, par coalition (bleus, rouges, neutres) puis par nom."""
+    def pilots(self, guards_mhz: Iterable[float] | None = None, max_radios: int | None = None) -> list[dict]:
+        """Les pilotes qu'un client web peut suivre, par coalition (bleus, rouges, neutres) puis par nom.
+
+        Avec `guards_mhz` et `max_radios` (ceux du client web), chaque liste de radios se reprend telle quelle
+        dans un `tune` : au plus `max_radios` radios, et une veille seulement sur une radio AM réglée sur
+        l'une des gardes listées (sinon `guard_mhz` vaut None) ; une veille FM (40,5 MHz de l'ARC-182) ou
+        hors des gardes ferait refuser tout le réglage.
+        """
+        guards = None if guards_mhz is None else tuple(guards_mhz)
+
+        def radios(peer: _Peer) -> list[dict]:
+            listed = [r.as_dict() for r in peer.radios[:max_radios]]
+            if guards is not None:
+                for r in listed:
+                    g = r["guard_mhz"]
+                    known = g is not None and any(abs(g - x) <= 0.001 for x in guards)
+                    if g is not None and (r["modulation"] != "AM" or not known):
+                        r["guard_mhz"] = None
+            return listed
+
         found = [(g, p) for g, p in self.directory.items() if self._followable(g, p)]
         found.sort(key=lambda gp: ({2: 0, 1: 1}.get(gp[1].coalition, 2), gp[1].name.casefold(), gp[0]))
         return [
@@ -513,7 +533,7 @@ class ServerReceiver:
                 "name": peer.name,
                 "coalition": peer.coalition,
                 "unit": peer.unit,
-                "radios": [r.as_dict() for r in peer.radios],
+                "radios": radios(peer),
             }
             for guid, peer in found
         ]
