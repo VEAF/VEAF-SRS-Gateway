@@ -18,9 +18,12 @@ from srs_gateway.receiver import ServerReceiver
 from srs_gateway.web import (
     CLOSE_KICKED,
     CLOSE_REPLACED,
+    DOWN_GUARD_HEADER,
     DOWN_HEADER,
     FRAME_VOICE,
+    FRAME_VOICE_MULTI,
     UP_HEADER,
+    UP_MULTI_HEADER,
     TicketFilter,
     TicketStore,
     WebError,
@@ -31,6 +34,7 @@ from srs_gateway.web import (
 
 PILOT = short_guid()
 F251 = 251_000_000.0
+F243 = 243_000_000.0
 
 
 class FakeSocket:
@@ -59,6 +63,17 @@ class FakeSocket:
             out.append((mask, speaker, number, f[DOWN_HEADER.size :]))
         return out
 
+    def voice_guard(self) -> list[tuple[int, int, int]]:
+        """(type, masque, masque garde) de chaque trame, types 1 et 2."""
+        out = []
+        for f in self.frames:
+            if f[0] == FRAME_VOICE_MULTI:
+                _, mask, guard, _, _ = DOWN_GUARD_HEADER.unpack_from(f)
+                out.append((2, mask, guard))
+            else:
+                out.append((1, DOWN_HEADER.unpack_from(f)[1], 0))
+        return out
+
 
 @pytest.fixture
 async def hub(fake_srs):
@@ -83,12 +98,15 @@ def ticket(h: WebHub, port: int, user="42", nickname="Zip", transmit=True, guard
 
 
 async def open_session(h, port, radios=((251.0, "AM"),), **kw):
+    """`radios` : (MHz, modulation) ou (MHz, modulation, veille de garde en MHz)."""
     sock = FakeSocket()
     session = await h.open(ticket(h, port, **kw), sock)
     if radios is not None:
-        await session.on_text(
-            json.dumps({"type": "tune", "radios": [{"freq_mhz": f, "modulation": m} for f, m in radios]})
-        )
+        tuned = [
+            {"freq_mhz": r[0], "modulation": r[1], **({"guard_mhz": r[2]} if len(r) > 2 else {})}
+            for r in radios
+        ]
+        await session.on_text(json.dumps({"type": "tune", "radios": tuned}))
     return session, sock
 
 
@@ -198,7 +216,8 @@ async def test_virtual_client_declared_then_redeclared_with_radios(hub):
     await session.on_text(json.dumps({"type": "tune", "coalition": 2, "radios": [
         {"freq_mhz": 251.0, "modulation": "AM"}, {"freq_mhz": 30.0, "modulation": "fm"}]}))  # fmt: skip
     assert sock.of("tuned")[-1]["radios"] == [
-        {"freq_mhz": 251.0, "modulation": "AM"}, {"freq_mhz": 30.0, "modulation": "FM"}]  # fmt: skip
+        {"freq_mhz": 251.0, "modulation": "AM", "guard_mhz": None},
+        {"freq_mhz": 30.0, "modulation": "FM", "guard_mhz": None}]  # fmt: skip
     await srs.wait_for(lambda: len(srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE)) == 2)
     # SRS ne met pas à jour les radios d'un client virtuel connu : retrait, puis nouvelle déclaration.
     gone = srs.of_type(MsgType.GATEWAY_CLIENT_DISCONNECT)
@@ -209,6 +228,7 @@ async def test_virtual_client_declared_then_redeclared_with_radios(hub):
     assert client["Coalition"] == 2
     assert (radios[1]["freq"], radios[1]["modulation"]) == (F251, 0)
     assert (radios[2]["freq"], radios[2]["modulation"]) == (30e6, 1)
+    assert radios[1]["secFreq"] == radios[2]["secFreq"] == 1.0  # pas de veille de garde
     assert radios[3]["modulation"] == int(Modulation.DISABLED)
 
 
@@ -355,7 +375,9 @@ async def test_uplink_refusals(hub):
     with pytest.raises(WebError):
         await talker.on_bytes(b"\x01")
     with pytest.raises(WebError):
-        await talker.on_bytes(b"\x02\x00opus")
+        await talker.on_bytes(b"\x03\x00opus")  # type inconnu
+    with pytest.raises(WebError):
+        await talker.on_bytes(UP_MULTI_HEADER.pack(FRAME_VOICE_MULTI, 1, 0))  # sans Opus
     await asyncio.sleep(0.1)
     assert srs.voice == []
 
@@ -620,7 +642,7 @@ async def test_expired_session_closes_even_while_frames_keep_coming(fake_srs):
             talker.cancel()
         assert sock.closed is not None and sock.closed[0] == 4408
         assert session.expired
-        assert session._deny_reason(0, 10, 0.0) == "expired"
+        assert session._check_tx(1, 0, 10, 0.0)[0] == "expired"
     finally:
         await h.close()
         await rx.close()
@@ -657,3 +679,130 @@ async def test_expired_session_does_not_wait_for_a_denied_transmission(fake_srs)
     finally:
         await h.close()
         await rx.close()
+
+
+# --------------------------------------------------------------------------- garde, émission multiple
+
+
+def up_multi(main: int, guard: int = 0, opus: bytes = b"\x0bvoix") -> bytes:
+    return UP_MULTI_HEADER.pack(FRAME_VOICE_MULTI, main, guard) + opus
+
+
+async def test_guard_watch_declared_and_heard_in_red(hub):
+    """Veille de garde (`secFreq` de SRS) : déclarée aux pilotes, écoutée, signalée par une trame type 2."""
+    h, rx, srs = hub
+    session, sock = await open_session(h, srs.port, radios=((251.0, "AM", 243.0), (124.0, "AM")))
+    assert sock.of("tuned")[-1]["radios"][0]["guard_mhz"] == 243.0
+    await srs.wait_for(lambda: len(srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE)) == 2)
+    radios = srs.of_type(MsgType.GATEWAY_CLIENT_FULL_UPDATE)[-1]["Client"]["RadioInfo"]["radios"]
+    assert radios[1]["secFreq"] == F243 and radios[2]["secFreq"] == 1.0
+    srs.inject_voice(pilot_packet(1, freqs=((F243, 0, 0),)))  # garde : radio 1 sur sa veille
+    srs.inject_voice(pilot_packet(2))  # 251 : radio 1 sur sa fréquence, trame de type 1
+    srs.inject_voice(pilot_packet(3, freqs=((F243, 1, 0),)))  # garde en FM : SRS ne regarde pas la modulation
+    srs.inject_voice(pilot_packet(4, freqs=((F243, 0, 0), (F251, 0, 0))))  # les deux : la fréquence d'abord
+    await until(lambda: rx.stats.packets >= 4)
+    await pump_once(session)
+    assert sock.voice_guard() == [(2, 0b1, 0b1), (1, 0b1, 0), (2, 0b1, 0b1), (1, 0b1, 0)]
+
+
+async def test_guard_call_heard_on_one_radio_only(hub):
+    """Comme SRS : une radio par segment. Trois radios en veille de 243.0 : l'appel est joué une fois."""
+    h, rx, srs = hub
+    radios = ((251.0, "AM", 243.0), (124.0, "AM", 243.0), (225.0, "AM", 243.0))
+    session, sock = await open_session(h, srs.port, radios=radios)
+    srs.inject_voice(pilot_packet(1, freqs=((F243, 0, 0),)))
+    await until(lambda: rx.stats.packets >= 1)
+    await pump_once(session)
+    assert sock.voice_guard() == [(2, 0b1, 0b1)]
+
+
+async def test_guard_call_with_a_radio_tuned_on_the_guard(hub):
+    """Une radio réglée sur 243.0 à côté de radios en veille : la première par index l'emporte, comme SRS
+    (`CanHearTransmission` regarde chaque radio dans l'ordre, sa fréquence puis sa garde)."""
+    h, rx, srs = hub
+    session, sock = await open_session(h, srs.port, radios=((243.0, "AM"), (251.0, "AM", 243.0)))
+    srs.inject_voice(pilot_packet(1, freqs=((F243, 0, 0),)))
+    await until(lambda: rx.stats.packets >= 1)
+    await pump_once(session)
+    assert sock.voice_guard() == [(1, 0b1, 0)]  # radio 1, sur sa fréquence : trame de type 1
+    session2, sock2 = await open_session(
+        h, srs.port, radios=((251.0, "AM", 243.0), (243.0, "AM")), user="autre", nickname="Autre"
+    )
+    srs.inject_voice(pilot_packet(2, freqs=((F243, 0, 0),)))
+    await until(lambda: rx.stats.packets >= 2)
+    await pump_once(session2)
+    assert sock2.voice_guard() == [(2, 0b1, 0b1)]  # radio 1, sur sa veille, avant la radio 2
+
+
+async def test_tune_guard_validation(hub):
+    h, rx, srs = hub
+    session, sock = await open_session(h, srs.port, radios=((251.0, "AM", 251.0),))
+    assert "guard_mhz" in sock.of("error")[-1]["message"]
+    assert sock.of("tuned") == []
+    await session.on_text(
+        json.dumps({"type": "tune", "radios": [{"freq_mhz": 30.0, "modulation": "FM", "guard_mhz": 243.0}]})
+    )
+    assert "AM" in sock.of("error")[-1]["message"]
+    assert sock.of("tuned") == []
+    await session.on_text(json.dumps({"type": "tune", "radios": [{"freq_mhz": 124.0, "guard_mhz": 121.5}]}))
+    assert sock.of("tuned")[-1]["radios"][0]["guard_mhz"] == 121.5
+    assert session.subscription.matches(121.5e6) and session.subscription.matches(124e6)
+
+
+async def test_uplink_multi_one_packet_several_segments(hub):
+    """Une émission sur plusieurs radios : un seul paquet SRS, un segment par fréquence, comme SRS."""
+    h, rx, srs = hub
+    session, sock = await open_session(
+        h, srs.port, radios=((251.0, "AM"), (30.0, "FM"), (251.0, "AM"), (124.0, "AM"))
+    )
+    for _ in range(2):
+        await session.on_bytes(up_multi(0b0111))  # radios 1 à 3 : 251 AM en double
+    await srs.wait_for(lambda: len(srs.voice) == 2)
+    p = srs.voice[0].packet
+    assert p.frequencies == (F251, 30e6) and p.modulations == (0, 1) and p.encryptions == (0, 0)
+    assert session.stats.transmissions == 1
+    # Les radios qui émettent n'entendent rien ; la quatrième, si.
+    srs.inject_voice(pilot_packet(9, freqs=((F251, 0, 0), (30e6, 1, 0), (124e6, 0, 0))))
+    await until(lambda: rx.stats.packets >= 3)
+    await pump_once(session)
+    assert [m for m, _, n, _ in sock.voice() if n == 9] == [0b1000]
+    # Changer de radios ouvre une nouvelle émission
+    await session.on_bytes(up_multi(0b0001))
+    assert session.stats.transmissions == 2
+
+
+async def test_uplink_multi_checked_and_frozen(hub):
+    h, rx, srs = hub
+    h.config = WebConfig(max_sessions=3, max_sessions_per_server=2, max_tx_frequencies=2)
+    radios = ((251.0, "AM"), (30.0, "FM"), (124.0, "AM", 121.5))
+    session, sock = await open_session(h, srs.port, radios=radios)
+    assert sock.texts[0]["max_tx_frequencies"] == 2 and sock.texts[0]["protocol"] == 2
+    await session.on_bytes(up_multi(0b0111))
+    assert sock.of("tx_denied")[-1] == {"type": "tx_denied", "radio": 0, "reason": "too_many"}
+    session._tx.last -= 1
+    await session.on_bytes(up_multi(0b0011, guard=0b0100))  # garde sans le droit : tout est refusé
+    assert sock.of("tx_denied")[-1] == {"type": "tx_denied", "radio": 2, "reason": "guard"}
+    session._tx.last -= 1
+    await session.on_bytes(up_multi(0, guard=0b0001))  # garde demandée sur une radio sans veille
+    assert sock.of("tx_denied")[-1] == {"type": "tx_denied", "radio": 0, "reason": "not_tuned"}
+    session._tx.last -= 1
+    await session.on_bytes(up_multi(0b1000))  # radio absente
+    assert sock.of("tx_denied")[-1] == {"type": "tx_denied", "radio": 3, "reason": "not_tuned"}
+    session._tx.last -= 1
+    await session.on_bytes(up_multi(0b0011))
+    await session.on_text(json.dumps({"type": "tune", "radios": [{"freq_mhz": 243.0}, {"freq_mhz": 121.5}]}))
+    await session.on_bytes(up_multi(0b0011))  # le réglage a fini l'émission ; la suivante est contrôlée
+    assert sock.of("tx_denied")[-1]["reason"] == "guard"
+    await srs.wait_for(lambda: len(srs.voice) == 1)
+    await asyncio.sleep(0.05)
+    assert [r.packet.frequencies for r in srs.voice] == [(F251, 30e6)]
+
+
+async def test_uplink_on_guard_with_right(hub):
+    """Un ticket `guard` émet sur la garde depuis une radio qui la veille, avec sa fréquence s'il le veut."""
+    h, rx, srs = hub
+    admin, sock = await open_session(h, srs.port, guard=True, radios=((251.0, "AM", 243.0),))
+    await admin.on_bytes(up_multi(0b1, guard=0b1))
+    await srs.wait_for(lambda: len(srs.voice) == 1)
+    assert sock.of("tx_denied") == []
+    assert srs.voice[0].packet.frequencies == (F251, F243)

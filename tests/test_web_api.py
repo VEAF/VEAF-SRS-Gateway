@@ -16,7 +16,15 @@ from srs_gateway.api import create_app
 from srs_gateway.config import ApiClient, ServerConfig, Settings, WebConfig
 from srs_gateway.gateway import Gateway
 from srs_gateway.protocol import MsgType, VoicePacket, short_guid
-from srs_gateway.web import DOWN_HEADER, FRAME_VOICE, UP_HEADER, uvicorn_log_config
+from srs_gateway.web import (
+    DOWN_GUARD_HEADER,
+    DOWN_HEADER,
+    FRAME_VOICE,
+    FRAME_VOICE_MULTI,
+    UP_HEADER,
+    UP_MULTI_HEADER,
+    uvicorn_log_config,
+)
 
 BOT_KEY = "cle-du-bot-0123456789"
 SITE_KEY = "cle-du-site-9876543210"
@@ -90,6 +98,14 @@ async def recv_voice(ws) -> tuple[int, int, int, bytes]:
                 return mask, speaker, number, msg[DOWN_HEADER.size :]
 
 
+async def recv_frame(ws) -> bytes:
+    async with asyncio.timeout(3):
+        while True:
+            msg = await ws.recv()
+            if isinstance(msg, bytes):
+                return msg
+
+
 # --------------------------------------------------------------------------- HTTP
 
 
@@ -146,7 +162,8 @@ async def test_websocket_end_to_end(stack):
         assert hello["callsign"] == "WEB Zip" and hello["connected"] is True and hello["max_radios"] == 10
         assert hello["max_session_s"] == 7200
         await ws.send(json.dumps({"type": "tune", "coalition": 2, "radios": [{"freq_mhz": 251.0}]}))
-        assert (await recv_json(ws, "tuned"))["radios"] == [{"freq_mhz": 251.0, "modulation": "AM"}]
+        tuned = [{"freq_mhz": 251.0, "modulation": "AM", "guard_mhz": None}]
+        assert (await recv_json(ws, "tuned"))["radios"] == tuned
 
         # Descente : un pilote parle sur 251.
         srs.inject_voice(VoicePacket(b"\x0bpilote", (251e6,), (0,), (0,), 1, 77, 0, PILOT, PILOT))
@@ -163,7 +180,7 @@ async def test_websocket_end_to_end(stack):
 
         r = await client.get("/web/sessions", headers=SITE)
         (info,) = r.json()["sessions"]
-        assert info["callsign"] == "WEB Zip" and info["radios"] == [{"freq_mhz": 251.0, "modulation": "AM"}]
+        assert info["callsign"] == "WEB Zip" and info["radios"] == tuned
         assert info["stats"]["down_packets"] == 1 and info["stats"]["up_packets"] == 1
         assert "ticket" not in json.dumps(info)
 
@@ -258,3 +275,28 @@ async def test_ticket_not_in_uvicorn_logs(stack, capsys):
     err = capsys.readouterr().err
     assert '"WebSocket /web/ws" [accepted]' in err and "/web/ws?ticket=***" in err
     assert token not in err and "ancien-client" not in err
+
+
+async def test_websocket_guard_watch_and_multi_transmission(stack):
+    """Veille de garde et émission sur plusieurs radios, par le vrai WebSocket et le vrai UDP."""
+    client, gateway, srs, ws_url = stack
+    token = await get_ticket(client, srs.port)
+    async with await open_ws(ws_url, token) as ws:
+        hello = await recv_json(ws, "hello")
+        assert hello["protocol"] == 2 and hello["max_tx_frequencies"] == 4
+        radios = [{"freq_mhz": 251.0, "guard_mhz": 243.0}, {"freq_mhz": 30.0, "modulation": "FM"}]
+        await ws.send(json.dumps({"type": "tune", "coalition": 2, "radios": radios}))
+        assert (await recv_json(ws, "tuned"))["radios"][0]["guard_mhz"] == 243.0
+
+        # Un pilote appelle sur la garde : la radio 1 l'entend sur sa veille (trame de type 2).
+        srs.inject_voice(VoicePacket(b"\x0bmayday", (243e6,), (0,), (0,), 1, 5, 0, PILOT, PILOT))
+        frame = await recv_frame(ws)
+        kind, mask, guard, _, number = DOWN_GUARD_HEADER.unpack_from(frame)
+        assert (kind, mask, guard, number) == (FRAME_VOICE_MULTI, 0b01, 0b01, 5)
+        assert frame[DOWN_GUARD_HEADER.size :] == b"\x0bmayday"
+
+        # Les deux radios à la fois : un seul paquet SRS, deux segments.
+        await ws.send(UP_MULTI_HEADER.pack(FRAME_VOICE_MULTI, 0b11, 0) + b"\x0bweb")
+        await srs.wait_for(lambda: srs.voice)
+        sent = srs.voice[0].packet
+        assert sent.frequencies == (251e6, 30e6) and sent.modulations == (0, 1)

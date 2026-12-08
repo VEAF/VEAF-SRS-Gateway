@@ -48,8 +48,13 @@ log = logging.getLogger(__name__)
 # --------------------------------------------------------------------------- format binaire
 
 FRAME_VOICE = 1
-DOWN_HEADER = struct.Struct("<BHII")  # type, masque des radios, n° d'émetteur, n° de paquet (32 bits bas)
-UP_HEADER = struct.Struct("<BB")  # type, indice de la radio
+FRAME_VOICE_MULTI = 2
+DOWN_HEADER = struct.Struct("<BHII")  # type 1, masque des radios, n° d'émetteur, n° de paquet (32 bits bas)
+# Type 2 : en plus, les radios qui l'entendent sur leur veille de garde ; envoyé seulement quand ce masque
+# n'est pas vide (un navigateur qui ne règle aucune veille ne reçoit que des trames de type 1).
+DOWN_GUARD_HEADER = struct.Struct("<BHHII")  # type 2, radios, radios sur la garde, émetteur, n° de paquet
+UP_HEADER = struct.Struct("<BB")  # type 1, indice de la radio (ancien format, gardé pendant le déploiement)
+UP_MULTI_HEADER = struct.Struct("<BHH")  # type 2, radios sur leur fréquence, radios sur leur garde
 MAX_OPUS_BYTES = 1275  # plus grand paquet Opus (RFC 6716, §3.2.1)
 
 # Fermetures du WebSocket (4000-4999 : codes libres de l'application, RFC 6455 §7.4.2)
@@ -200,9 +205,18 @@ class Socket(Protocol):
 class Radio:
     freq_hz: float
     modulation: int
+    guard_hz: float | None = None  # veille de la garde (`secFreq` de SRS) : écoutée en plus de `freq_hz`
 
     def as_dict(self) -> dict:
-        return {"freq_mhz": round(self.freq_hz / 1e6, 6), "modulation": Modulation(self.modulation).name}
+        return {
+            "freq_mhz": round(self.freq_hz / 1e6, 6),
+            "modulation": Modulation(self.modulation).name,
+            "guard_mhz": None if self.guard_hz is None else round(self.guard_hz / 1e6, 6),
+        }
+
+
+def bits(mask: int) -> list[int]:
+    return [i for i in range(mask.bit_length()) if mask >> i & 1]
 
 
 @dataclass
@@ -216,12 +230,18 @@ class WebStats:
 
 @dataclass
 class _Tx:
-    radio: int
+    main: int  # masque des radios qui émettent sur leur fréquence
+    guard: int  # masque des radios qui émettent sur leur fréquence de garde
     started: float
     last: float
-    target: Radio | None = None  # fréquence figée au début de l'émission, contrôles faits
+    # Fréquences et modulations figées au début de l'émission, contrôles faits (vide : refusée)
+    targets: tuple[tuple[float, int], ...] = ()
     frames: int = 0
     denied: str | None = None  # émission refusée : ses trames sont jetées jusqu'au relâchement
+
+    @property
+    def radios(self) -> int:
+        return self.main | self.guard
 
 
 class WebSession:
@@ -268,7 +288,9 @@ class WebSession:
         st = client_state(self.guid, self.callsign, self.coalition)
         radios = st["RadioInfo"]["radios"]
         for i, radio in enumerate(self.radios):
-            radios[i + 1].update(freq=radio.freq_hz, modulation=radio.modulation)
+            # secFreq 1.0 : pas de veille, comme les radios sans garde de SRS (`awacs-radios.json`)
+            sec = radio.guard_hz if radio.guard_hz is not None else 1.0
+            radios[i + 1].update(freq=radio.freq_hz, modulation=radio.modulation, secFreq=sec)
         st["RadioInfo"]["unit"] = "WEB"
         st["GatewayClient"] = True
         return st
@@ -286,6 +308,8 @@ class WebSession:
                 "guard_frequencies_mhz": list(self.config.guard_frequencies_mhz),
                 "max_radios": self.config.max_radios,
                 "max_tx_s": self.config.max_tx_s,
+                "max_tx_frequencies": self.config.max_tx_frequencies,
+                "protocol": 2,
                 "max_session_s": self.config.max_session_s,
                 "tx_per_minute": self.ticket.tx_per_minute,
                 "connected": self.receiver.connected,
@@ -332,7 +356,7 @@ class WebSession:
         self._seen[key] = None
         if len(self._seen) > DEDUP_SIZE:
             self._seen.popitem(last=False)
-        mask = self.radio_mask(heard)
+        mask, guard = self.radio_mask(heard)
         if not mask:
             return
         speaker = self._speakers.get(heard.origin_guid)
@@ -343,26 +367,46 @@ class WebSession:
             await self.send_json(
                 {"type": "speaker", "id": speaker, "name": heard.sender_name, "coalition": heard.coalition}
             )
-        frame = DOWN_HEADER.pack(FRAME_VOICE, mask, speaker, heard.packet_number & 0xFFFFFFFF) + heard.opus
+        number = heard.packet_number & 0xFFFFFFFF
+        if guard:
+            frame = DOWN_GUARD_HEADER.pack(FRAME_VOICE_MULTI, mask, guard, speaker, number) + heard.opus
+        else:
+            frame = DOWN_HEADER.pack(FRAME_VOICE, mask, speaker, number) + heard.opus
         self.stats.down_packets += 1
         self.stats.down_bytes += len(frame)
         await self.socket.send_bytes(frame)
 
-    def radio_mask(self, heard: Heard) -> int:
-        """Radios de l'utilisateur qui entendent ce paquet : même fréquence (à 500 Hz près), même modulation,
-        en clair. Comme SRS (`IRL_RADIO_TX`), la radio qui émet n'entend rien."""
+    def radio_mask(self, heard: Heard) -> tuple[int, int]:
+        """Radios de l'utilisateur qui entendent ce paquet, et parmi elles celles qui l'entendent sur leur
+        veille de garde. Comme SRS (`PlayerRadioInfoBase.CanHearTransmission`) : une seule radio par
+        segment, la première par index qui l'entend, sur sa fréquence (à 500 Hz près, même modulation) ou
+        sinon sur sa garde (à 500 Hz près, sans regarder la modulation) ; en clair seulement. Un appel sur la
+        garde n'est donc joué qu'une fois, même si plusieurs radios la veillent.
+        Comme SRS (`IRL_RADIO_TX`), les radios qui émettent n'entendent rien."""
         if not self.receiver.hears(self.coalition, heard):
-            return 0  # sécurité par coalition du serveur : un client de cette coalition ne l'entendrait pas
-        mask = 0
-        transmitting = self._tx.radio if self._tx is not None and self._tx.denied is None else None
-        for i, radio in enumerate(self.radios):
-            if i == transmitting:
-                continue
-            for f, m, e in zip(heard.frequencies_hz, heard.modulations, heard.encryptions, strict=True):
-                if e == 0 and m == radio.modulation and freq_close_enough(f, radio.freq_hz):
-                    mask |= 1 << i
+            return 0, 0  # sécurité par coalition : un client de cette coalition ne l'entendrait pas
+        guard = 0
+        transmitting = self._tx.radios if self._tx is not None and self._tx.denied is None else 0
+        segments = [  # (fréquence, modulation) des segments en clair
+            (f, m)
+            for f, m, e in zip(heard.frequencies_hz, heard.modulations, heard.encryptions, strict=True)
+            if e == 0
+        ]
+        main = 0
+        for f, m in segments:
+            for i, radio in enumerate(self.radios):
+                if transmitting >> i & 1:
+                    continue
+                if m == radio.modulation and freq_close_enough(f, radio.freq_hz):
+                    main |= 1 << i
                     break
-        return mask
+                if radio.guard_hz is not None and freq_close_enough(f, radio.guard_hz):
+                    guard |= 1 << i
+                    break
+        # Une radio qui entend un segment sur sa fréquence n'est pas « en garde », même si un autre segment
+        # du paquet tombe sur sa veille
+        mask = main | guard
+        return mask, guard & ~main
 
     # ------------------------------------------------------------------ messages du navigateur
 
@@ -392,6 +436,7 @@ class WebSession:
             for r in radios_in:
                 freq = r.get("freq_mhz") if isinstance(r, dict) else None
                 mod = str(r.get("modulation", "AM")).upper() if isinstance(r, dict) else None
+                guard = r.get("guard_mhz") if isinstance(r, dict) else None
                 if (
                     not isinstance(freq, int | float)
                     or isinstance(freq, bool)
@@ -400,14 +445,25 @@ class WebSession:
                 ):
                     error = "radio : freq_mhz entre 0 et 10000, modulation AM ou FM"
                     break
-                radios.append(Radio(mhz_to_hz(freq), int(Modulation[mod])))
+                if guard is not None and not self._is_guard(guard):
+                    listed = ", ".join(f"{g:g}" for g in self.config.guard_frequencies_mhz)
+                    error = f"radio : guard_mhz absent, null ou une fréquence de garde ({listed})"
+                    break
+                if guard is not None and mod != "AM":
+                    error = "radio : guard_mhz seulement sur une radio AM (les gardes sont en AM)"
+                    break
+                radios.append(
+                    Radio(mhz_to_hz(freq), int(Modulation[mod]), None if guard is None else mhz_to_hz(guard))
+                )
         if error is not None:
             await self.send_json({"type": "error", "message": error})
             return
         self._end_tx()  # la trame suivante ouvre une nouvelle émission, contrôlée sur les nouvelles radios
         self.radios = radios
         self.coalition = coalition
-        self.subscription.set_frequencies(r.freq_hz for r in radios)
+        self.subscription.set_frequencies(
+            [r.freq_hz for r in radios] + [r.guard_hz for r in radios if r.guard_hz is not None]
+        )
         await self.send_json(
             {"type": "tuned", "coalition": coalition, "radios": [r.as_dict() for r in radios]}
         )
@@ -430,48 +486,50 @@ class WebSession:
     # ------------------------------------------------------------------ montée
 
     async def on_bytes(self, data: bytes) -> None:
-        if len(data) <= UP_HEADER.size or data[0] != FRAME_VOICE:
+        if len(data) > UP_HEADER.size and data[0] == FRAME_VOICE:
+            main, guard = 1 << data[1], 0
+            opus = data[UP_HEADER.size :]
+        elif len(data) > UP_MULTI_HEADER.size and data[0] == FRAME_VOICE_MULTI:
+            _, main, guard = UP_MULTI_HEADER.unpack_from(data)
+            opus = data[UP_MULTI_HEADER.size :]
+        else:
             raise WebError(400, "trame binaire illisible", CLOSE_PROTOCOL)
-        radio_index = data[1]
-        opus = data[UP_HEADER.size :]
         now = self._clock()
-        if self._tx is not None and (now - self._tx.last > TX_GAP_S or self._tx.radio != radio_index):
+        tx = self._tx
+        if tx is not None and (now - tx.last > TX_GAP_S or tx.main != main or tx.guard != guard):
             self._end_tx()
         if self._tx is None:
-            self._tx = _Tx(radio_index, now, now)
-            denied = self._deny_reason(radio_index, len(opus), now)
+            tx = self._tx = _Tx(main, guard, now, now)
+            denied, radio, targets = self._check_tx(main, guard, len(opus), now)
             if denied is None:
                 self._tx_starts.append(now)
                 self.stats.transmissions += 1
-                radio = self._tx.target = self.radios[radio_index]
+                tx.targets = targets
                 log.info(
-                    "Émission web de %s (utilisateur %s) sur %.3f %s, serveur %d",
-                    self.callsign, self.ticket.user, radio.freq_hz / 1e6, Modulation(radio.modulation).name,
+                    "Émission web de %s (utilisateur %s) sur %s, serveur %d",
+                    self.callsign, self.ticket.user,
+                    ", ".join(f"{f / 1e6:.3f} {Modulation(m).name}" for f, m in targets),
                     self.ticket.srs_port,
                 )  # fmt: skip
             else:
-                self._tx.denied = denied
-                await self.send_json({"type": "tx_denied", "radio": radio_index, "reason": denied})
+                tx.denied = denied
+                await self.send_json({"type": "tx_denied", "radio": radio, "reason": denied})
         tx = self._tx
         tx.last = now
         if tx.denied is None and now - tx.started > self.config.max_tx_s:
             tx.denied = "too_long"
             log.info("Émission web de %s coupée après %.0f s", self.callsign, self.config.max_tx_s)
-            await self.send_json({"type": "tx_denied", "radio": radio_index, "reason": "too_long"})
-        if (
-            tx.denied is not None
-            or tx.target is None
-            or not self._take_token(now)
-            or len(opus) > MAX_OPUS_BYTES
-        ):
+            await self.send_json({"type": "tx_denied", "radio": bits(tx.radios)[0], "reason": "too_long"})
+        if tx.denied is not None or not self._take_token(now) or len(opus) > MAX_OPUS_BYTES:
             self.stats.up_dropped += 1
             return
-        radio = tx.target  # pas `self.radios` : un réglage pendant l'émission ne la déplace pas
+        # Un seul paquet pour toutes les fréquences, comme SRS (`UDPClientAudioProcessor.Send`). Ce sont
+        # celles du début de l'émission : un réglage pendant l'émission ne la déplace pas.
         packet = VoicePacket(
             audio=opus,
-            frequencies=(radio.freq_hz,),
-            modulations=(radio.modulation,),
-            encryptions=(0,),
+            frequencies=tuple(f for f, _ in tx.targets),
+            modulations=tuple(m for _, m in tx.targets),
+            encryptions=(0,) * len(tx.targets),
             unit_id=UNIT_ID,
             packet_number=self.packet_number,
             retransmit=0,
@@ -487,27 +545,51 @@ class WebSession:
         tx.frames += 1
         self.stats.up_packets += 1
 
-    def _deny_reason(self, radio_index: int, size: int, now: float) -> str | None:
+    def _is_guard(self, freq_mhz: object) -> bool:
+        return (
+            isinstance(freq_mhz, int | float)
+            and not isinstance(freq_mhz, bool)
+            and any(abs(freq_mhz - g) <= 0.001 for g in self.config.guard_frequencies_mhz)
+        )
+
+    def _check_tx(
+        self, main: int, guard: int, size: int, now: float
+    ) -> tuple[str | None, int, tuple[tuple[float, int], ...]]:
+        """Contrôles du début d'une émission : (raison du refus ou None, radio en cause, fréquences retenues).
+
+        Chaque fréquence est contrôlée ; un seul refus refuse toute l'émission."""
+        radios = bits(main | guard)
+        first = radios[0] if radios else 0
         if not self.ticket.transmit:
-            return "no_right"
+            return "no_right", first, ()
         if self.expired:
-            return "expired"
-        if radio_index >= len(self.radios):
-            return "not_tuned"
+            return "expired", first, ()
+        if not radios:
+            return "not_tuned", first, ()
+        targets: list[tuple[float, int]] = []
+        for i in radios:
+            radio = self.radios[i] if i < len(self.radios) else None
+            if radio is None or (guard >> i & 1 and radio.guard_hz is None):
+                return "not_tuned", i, ()  # radio absente, ou garde demandée sans veille réglée
+            wanted = ([radio.freq_hz] if main >> i & 1 else []) + ([radio.guard_hz] if guard >> i & 1 else [])
+            for freq_hz in wanted:
+                if not self.ticket.guard and self._is_guard(freq_hz / 1e6):
+                    return "guard", i, ()
+                # Même fréquence et même modulation sur deux radios : un seul segment, comme SRS
+                if (freq_hz, radio.modulation) not in targets:
+                    targets.append((freq_hz, radio.modulation))
+        if len(targets) > self.config.max_tx_frequencies:
+            return "too_many", first, ()
         if size > MAX_OPUS_BYTES:
-            return "frame_too_big"
-        freq_mhz = self.radios[radio_index].freq_hz / 1e6
-        guard = self.config.guard_frequencies_mhz
-        if not self.ticket.guard and any(abs(freq_mhz - g) <= 0.001 for g in guard):
-            return "guard"
+            return "frame_too_big", first, ()
         if not self.receiver.connected:
-            return "not_connected"
+            return "not_connected", first, ()
         limit = self.ticket.tx_per_minute
         while self._tx_starts and now - self._tx_starts[0] > 60:
             self._tx_starts.popleft()
         if limit > 0 and len(self._tx_starts) >= limit:
-            return "rate"
-        return None
+            return "rate", first, ()
+        return None, first, tuple(targets)
 
     def _take_token(self, now: float) -> bool:
         """25 trames par seconde, plus `TX_BURST` d'avance : un navigateur ne peut pas inonder SRS."""

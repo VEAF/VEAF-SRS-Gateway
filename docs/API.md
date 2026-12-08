@@ -432,42 +432,59 @@ Un refus (pas de message dans le délai, autre message, ticket refusé) envoie `
 
 Messages texte (JSON) de la passerelle :
 
-- `hello` : `callsign`, `srs_port`, `transmit`, `guard`, `guard_frequencies_mhz`, `max_radios`, `max_tx_s`, `max_session_s`, `tx_per_minute`, `connected` (lien de la passerelle avec le serveur SRS).
+- `hello` : `callsign`, `srs_port`, `transmit`, `guard`, `guard_frequencies_mhz`, `max_radios`, `max_tx_s`, `max_tx_frequencies`, `max_session_s`, `tx_per_minute`, `connected` (lien de la passerelle avec le serveur SRS), `protocol` (2 : trames de type 2 comprises).
 - `status` : `connected` change.
 - `tuned` : réponse à `tune`, avec `coalition` et `radios` tels qu'appliqués.
 - `speaker` : `id`, `name`, `coalition` d'un émetteur, envoyé avant sa première trame (et quand son nom change).
-- `tx_denied` : `radio` et `reason`, une émission refusée ou coupée.
+- `tx_denied` : `radio` et `reason`, une émission refusée ou coupée ; `radio` est la première radio en cause.
 - `error` : `message`, une erreur qui ne ferme pas la connexion (réglage invalide).
 
-Message texte du navigateur : `{"type": "tune", "coalition": 2, "radios": [{"freq_mhz": 251.0, "modulation": "AM"}]}`.
+Message texte du navigateur : `{"type": "tune", "coalition": 2, "radios": [{"freq_mhz": 251.0, "modulation": "AM", "guard_mhz": 243.0}]}`.
 De 0 à `max_radios` radios ; `coalition` 0, 1 ou 2.
 La radio i du navigateur est la radio i+1 du client virtuel.
+`guard_mhz` (facultatif, `null` ou absent : pas de veille) met la radio en veille sur une fréquence de garde de `guard_frequencies_mhz` : c'est le `secFreq` d'une radio SRS.
+Seulement sur une radio AM, comme les gardes : sinon `error`.
+`tuned` le renvoie pour chaque radio.
 
 Trames binaires (petit-boutiste) :
 
-- Descente : `u8` type (1 = voix), `u16` masque des radios qui entendent, `u32` numéro de l'émetteur (celui du message `speaker`), `u32` bits bas du numéro de paquet SRS, puis une trame Opus telle que reçue (16 kHz, mono, 40 ms).
-- Montée : `u8` type (1), `u8` index de la radio, puis une trame Opus (16 kHz, mono, 40 ms, 1275 octets au plus).
+- Descente, type 1 : `u8` type (1), `u16` masque des radios qui entendent, `u32` numéro de l'émetteur (celui du message `speaker`), `u32` bits bas du numéro de paquet SRS, puis une trame Opus telle que reçue (16 kHz, mono, 40 ms).
+- Descente, type 2 : `u8` type (2), `u16` masque des radios qui entendent, `u16` masque des radios qui l'entendent sur leur veille de garde, `u32` numéro de l'émetteur, `u32` bits bas du numéro de paquet, puis la trame Opus.
+  La passerelle n'envoie le type 2 que si une radio entend sur sa veille : un navigateur qui ne règle aucune veille ne reçoit que du type 1.
+- Montée, type 2 : `u8` type (2), `u16` masque des radios qui émettent sur leur fréquence, `u16` masque des radios qui émettent sur leur fréquence de garde (`guard_mhz`), puis une trame Opus (16 kHz, mono, 40 ms, 1275 octets au plus).
+  Bit i : radio i du navigateur.
+- Montée, type 1 (ancien format, gardé pendant le déploiement : la passerelle passe avant le site) : `u8` type (1), `u8` index de la radio, puis la trame Opus.
+  Équivaut au type 2 avec le seul bit de cette radio, sans garde.
 
 ### Écoute
 
 - Une trame descend si l'utilisateur l'entendrait dans SRS : même fréquence (à 500 Hz près), même modulation, en clair.
+- Veille de garde, comme SRS (`PlayerRadioInfoBase.CanHearTransmission`) : une radio entend aussi sa fréquence de garde, à 500 Hz près, sans condition de modulation.
+  Sa fréquence passe avant : un paquet sur les deux compte comme reçu sur la fréquence.
+- Une seule radio par segment, comme SRS : la première par index qui l'entend, sur sa fréquence ou sinon sur sa garde.
+  Trois radios en veille de 243.0 jouent donc un appel une seule fois ; une radio réglée sur 243.0 l'entend sur sa fréquence si elle vient avant les radios en veille.
+  Reçu sur la garde, il descend en type 2, et le navigateur l'affiche en rouge comme SRS.
   Les paquets chiffrés ne descendent pas : le navigateur n'a pas de clé.
 - Sécurité par coalition : la passerelle lit `COALITION_AUDIO_SECURITY` et `GLOBAL_LOBBY_FREQUENCIES` dans les réglages du serveur.
   Quand elle est active, l'utilisateur n'entend que sa coalition, sauf sur les fréquences de lobby.
   Limite connue : l'utilisateur choisit librement sa coalition dans `tune`, le ticket ne la borne pas.
   Sans effet chez VEAF, où `COALITION_AUDIO_SECURITY` est coupée sur tous les serveurs (`docs/ETUDE.md` §2.3) : tout client SRS y entend déjà tous les camps.
   Avant d'activer cette sécurité sur un serveur, ajouter au ticket les coalitions permises, choisies par le site, et les imposer dans `tune`.
-- La radio qui émet n'entend rien pendant l'émission, comme SRS (`IRL_RADIO_TX`).
+- Les radios qui émettent n'entendent rien pendant l'émission, comme SRS (`IRL_RADIO_TX`).
 - La voix de l'utilisateur ne lui revient pas ; les doublons (deux relais du même paquet) sont écartés.
 - Les messages de la passerelle (`/say`, `/play`) descendent aussi : un utilisateur web les entend sur sa fréquence.
 
 ### Émission
 
-- Une émission commence à la première trame montante et finit après 300 ms sans trame ou quand l'index de radio change.
-- Contrôlée à son début : droit d'émettre, radio réglée, garde, lien SRS, nombre d'émissions par minute.
-  Un refus envoie `tx_denied` avec `reason` parmi `no_right`, `expired`, `not_tuned`, `frame_too_big`, `guard`, `not_connected`, `rate` ; les trames de cette émission sont jetées.
+- Une émission commence à la première trame montante et finit après 300 ms sans trame, quand les radios de la trame changent (masques, ou index du type 1), ou à un `tune`.
+- Plusieurs radios à la fois, comme l'émission simultanée de SRS (`UDPClientAudioProcessor.Send`) : un seul paquet SRS par trame, avec un segment par fréquence.
+  Deux radios sur la même fréquence et la même modulation donnent un seul segment.
+  Au plus `max_tx_frequencies` fréquences (4 : dans SRS, la radio choisie et 3 radios en simultané, `MaxSimultaneousTransmissions`).
+- Émission sur la garde : le bit de garde d'une radio émet sur sa fréquence de veille ; seul un ticket `guard` le peut, comme une radio réglée sur 243.0 ou 121.5.
+- Contrôlée à son début, fréquence par fréquence : droit d'émettre, radio réglée (et veille réglée pour un bit de garde), garde, nombre de fréquences, lien SRS, nombre d'émissions par minute.
+  Un seul refus refuse toute l'émission : `tx_denied` avec `reason` parmi `no_right`, `expired`, `not_tuned`, `guard`, `too_many`, `frame_too_big`, `not_connected`, `rate` ; les trames de cette émission sont jetées.
 - Coupée après `max_tx_s` secondes (`too_long`).
-- La fréquence est figée au début : un `tune` pendant l'émission ne la déplace pas (sinon on pourrait glisser sur la garde après le contrôle).
+- Les fréquences sont figées au début : un `tune` pendant l'émission ne les déplace pas (sinon on pourrait glisser sur la garde après le contrôle).
 - Débit borné à 25 trames par seconde, avec une avance de 10.
 - La passerelle met la trame dans un paquet SRS au nom du client virtuel, sans la décoder.
 
@@ -514,6 +531,7 @@ Le composant du site redemande alors un ticket et se reconnecte tout seul, avec 
 | `ticket_ttl_s` | 60 | Validité d'un ticket |
 | `max_tx_s` | 60 | Durée maximale d'une émission |
 | `max_session_s` | 7200 | Durée maximale d'une session (2 h) ; ensuite fermeture 4408, et le navigateur redemande un ticket au site, qui revérifie le droit |
-| `guard_frequencies_mhz` | `[243.0, 121.5]` | Fréquences réservées aux tickets `guard` |
+| `guard_frequencies_mhz` | `[243.0, 121.5]` | Fréquences réservées aux tickets `guard`, et seules veilles de garde acceptées |
+| `max_tx_frequencies` | 4 | Fréquences d'une même émission |
 
 Mesure de charge : `docs/ETUDE.md`, §13.

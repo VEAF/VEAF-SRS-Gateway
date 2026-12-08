@@ -89,6 +89,7 @@ ticket_ttl_s = 60
 max_tx_s = 60                 # émission coupée au-delà
 max_session_s = 7200          # 2 h, puis nouveau ticket demandé au site (droit revérifié)
 guard_frequencies_mhz = [243.0, 121.5]   # émission réservée aux tickets « guard » (admins du site)
+max_tx_frequencies = 4       # fréquences d'une même émission ; SRS : la radio choisie et 3 en simultané
 
 [tts]
 voices_dir = "/data/voices"   # fichiers <voix>.onnx et <voix>.onnx.json

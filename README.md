@@ -107,7 +107,7 @@ Chaque connexion est un client SRS de plus sur chaque serveur : 3 connexions et 
 La réception ouvre une connexion d'écoute de plus par serveur, sauf si le bloc `[[servers]]` dit `receive = false`.
 La section `[reception]` règle son nom (`name`, « VEAF Écoute »), le silence qui ferme une transmission (`close_after_ms`, 300), la taille de l'historique (`history`, 50 par serveur) et la file de chaque abonné (`subscriber_queue`, 50 paquets).
 
-La section `[web]` règle le client web : clients qui demandent des tickets (`ticket_clients`, `["site"]`), préfixe de l'indicatif (`"WEB "`), nombre de sessions (`max_sessions`, 20 ; `max_sessions_per_server`, 10), durée maximale d'une émission (`max_tx_s`, 60) et fréquences de garde réservées aux admins.
+La section `[web]` règle le client web : clients qui demandent des tickets (`ticket_clients`, `["site"]`), préfixe de l'indicatif (`"WEB "`), nombre de sessions (`max_sessions`, 20 ; `max_sessions_per_server`, 10), durée maximale d'une émission (`max_tx_s`, 60), nombre de fréquences d'une même émission (`max_tx_frequencies`, 4) et fréquences de garde réservées aux admins.
 
 Les voix Piper (`<voix>.onnx` et `<voix>.onnx.json`) vont dans `voices_dir`.
 Une voix listée dans `allowed_voices` mais absente du disque est ignorée, avec un avertissement ; la voix par défaut doit être là, sinon le service ne démarre pas.
