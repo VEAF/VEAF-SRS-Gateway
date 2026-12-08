@@ -766,6 +766,17 @@ On les laisse de côté : à reprendre si des pertes de paquets se voient en vra
 
 ---
 
+## 14. Suivre un pilote (presets radio, lot 1, 2026-12-08)
+
+Besoin : sur le site, un membre choisit un pilote humain, et ses radios web prennent les fréquences de ce pilote, puis suivent ses changements.
+
+- Source : les messages SRS que la connexion d'écoute reçoit déjà (`SYNC`, `RADIO_UPDATE`), avec `RadioInfo` (`PlayerRadioInfoBase`).
+  `receiver.py` ne gardait que le nom et la coalition ; il garde désormais `unit`, `unitId` et les radios AM et FM réglées.
+- Vérifié sur un vrai serveur SRS 2.4.1.0 local (le 2026-12-08) : un client qui se déclare avec `unit` `F-16C_50` et deux radios est rediffusé à la connexion d'écoute avec `RadioInfo` complet ; un `RADIO_UPDATE` porte la nouvelle fréquence ; un `UPDATE` arrive sans `RadioInfo`.
+  Le message d'un vrai client SRS dans un vrai avion n'a pas été relevé (pas de DCS sur ce poste) : les valeurs de `unit` et `unitId` viennent du script `DCS-SimpleRadioStandalone.lua` de SRS 2.4.1.0.
+- Filtre : voir `docs/API.md`, « Suivre un pilote ».
+- Le navigateur fait le suivi (des `tune` ordinaires) : la passerelle n'a ni état ni règle de plus, et chaque changement de fréquence d'un pilote suivi coûte une redéclaration du client web, espacée de 5 s au plus comme les autres (§13).
+
 ## Inconnues restantes
 
 1. Pas de GPU (David, 2026-12-07). Le CPU virtuel de docker2 était en `kvm64`, sans SSE4 ni AVX (mesure S1 bis) ; il expose le CPU de l'hôte (i9-9900K, AVX2) depuis le 2026-12-07 (D10). Les vCPU des VM sont probablement partagés sur l'hyperviseur (David, 2026-12-07, à confirmer) : une charge lourde sur docker2 prend alors du CPU à DCS.

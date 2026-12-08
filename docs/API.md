@@ -432,7 +432,8 @@ Un refus (pas de message dans le délai, autre message, ticket refusé) envoie `
 
 Messages texte (JSON) de la passerelle :
 
-- `hello` : `callsign`, `srs_port`, `transmit`, `guard`, `guard_frequencies_mhz`, `max_radios`, `max_tx_s`, `max_tx_frequencies`, `max_session_s`, `tx_per_minute`, `connected` (lien de la passerelle avec le serveur SRS), `protocol` (2 : trames de type 2 comprises).
+- `hello` : `callsign`, `srs_port`, `transmit`, `guard`, `guard_frequencies_mhz`, `max_radios`, `max_tx_s`, `max_tx_frequencies`, `max_session_s`, `tx_per_minute`, `connected` (lien de la passerelle avec le serveur SRS), `protocol` (2 : trames de type 2 comprises ; 3 : message `pilots` en plus).
+- `pilots` : `pilots`, la liste des pilotes qu'on peut suivre (voir « Suivre un pilote »), envoyée juste après `hello`, puis à chaque changement.
 - `status` : `connected` change.
 - `tuned` : réponse à `tune`, avec `coalition` et `radios` tels qu'appliqués.
 - `speaker` : `id`, `name`, `coalition` d'un émetteur, envoyé avant sa première trame (et quand son nom change).
@@ -487,6 +488,39 @@ Trames binaires (petit-boutiste) :
 - Les fréquences sont figées au début : un `tune` pendant l'émission ne les déplace pas (sinon on pourrait glisser sur la garde après le contrôle).
 - Débit borné à 25 trames par seconde, avec une avance de 10.
 - La passerelle met la trame dans un paquet SRS au nom du client virtuel, sans la décoder.
+
+### Suivre un pilote
+
+Ajout du 2026-12-08 (protocole 3).
+La connexion d'écoute garde, pour chaque client SRS, les radios que le serveur diffuse dans `SYNC` et `RADIO_UPDATE` (`RadioInfo` : `unit`, `unitId`, `radios`).
+Un `UPDATE` arrive sans `RadioInfo` (le serveur retire les radios des métadonnées) : les radios connues restent.
+Format relevé sur un vrai serveur SRS 2.4.1.0 local : fréquences en Hz (entiers), `secFreq` pour la veille, `unit` et `unitId` dans `RadioInfo`.
+
+Un client est un pilote qu'on peut suivre quand toutes ces conditions tiennent :
+
+- il n'est pas une connexion de la passerelle (écoute, émetteurs TTS) ni un client web de cette passerelle ;
+- il n'est pas un client virtuel d'une passerelle (`GatewayClient`) ;
+- son `unit` n'est ni vide (ExternalAudio), ni `EXTERNAL`, `WEB` (nos clients), ni `EAM` (AWACS externe du client SRS) ;
+- son `unitId` est celui d'un avion : entre 1 et 99 999 999, et pas 100000 (clients externes).
+  Les places sans avion (spectateur, maître du jeu, commandant, JTAC, observateur) ont un `unitId` à partir de 100000001 (`DCS-SimpleRadioStandalone.lua`) ;
+- il a au moins une radio AM ou FM réglée, hors intercom (radio 0).
+
+Message `pilots`, trié par coalition (bleus, rouges, neutres) puis par nom :
+
+```json
+{"type": "pilots", "pilots": [
+  {"id": "sbEoCj7iQIWrN4Qcqojx4g", "name": "Zip", "coalition": 2, "unit": "F-16C_50",
+   "radios": [{"index": 1, "freq_mhz": 251.0, "modulation": "AM", "guard_mhz": 243.0, "encrypted": false, "name": ""}]}
+]}
+```
+
+- `id` : le GUID SRS du pilote, que tout client SRS voit déjà.
+- `radios` : ses radios AM et FM réglées ; `index` de 1 à 10 dans SRS ; `guard_mhz` : sa veille (`secFreq`), `null` sans veille.
+- La liste repart quand un pilote arrive, part, change de nom, de coalition, d'avion ou de réglage radio ; un déplacement ne la renvoie pas.
+  Elle descend au plus une seconde après le message SRS (la boucle de descente la regarde à chaque paquet et au moins une fois par seconde).
+
+Le suivi lui-même se fait dans le navigateur : il règle ses radios sur celles du pilote par des `tune` ordinaires, à chaque nouvelle liste.
+La passerelle ne garde aucun état de suivi.
 
 ### Clients virtuels
 
