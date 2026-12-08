@@ -20,7 +20,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from .protocol import FRAME_MS, Modulation, MsgType, ProtocolError, VoicePacket, freq_close_enough
+from .protocol import FRAME_MS, UNIT_ID, Modulation, MsgType, ProtocolError, VoicePacket, freq_close_enough
 from .srs_client import NotConnected, SrsConnection, Timing
 
 log = logging.getLogger(__name__)
@@ -197,10 +197,83 @@ class ReceptionStats:
     transmissions: int = 0  # transmissions ouvertes depuis le démarrage
 
 
+# --------------------------------------------------------------------------- pilotes suivables
+#
+# Un client web peut « suivre » un pilote : ses radios prennent les fréquences du pilote. Le serveur SRS les
+# diffuse dans `RadioInfo` (`PlayerRadioInfoBase` : `unit`, `unitId`, `radios[11]`) avec chaque
+# RADIO_UPDATE et chaque SYNC. Un UPDATE (métadonnées, position) arrive sans `RadioInfo`
+# (`ServerSync.HandleClientMetaDataUpdate`) : les radios connues restent alors valables.
+
+# `unit` des clients qui ne sont pas un pilote dans un avion : nos clients (`EXTERNAL`, `WEB`), l'AWACS
+# externe du client SRS (`EAM`, `DCSRadioSyncHandler`). ExternalAudio envoie un `unit` vide.
+_NOT_A_PILOT = frozenset({"EXTERNAL", "WEB", "EAM"})
+# Les places sans avion (spectateur, commandant, JTAC, observateur) ont un `unitId` à partir de 100000001
+# (`DCSPlayerRadioInfo.UnitIdOffset` et `DCS-SimpleRadioStandalone.lua`) ; un avion a l'identifiant DCS du
+# joueur (`LoGetPlayerPlaneId()`).
+_SLOT_UNIT_ID = 100_000_000
+_FOLLOWABLE_MODULATIONS = frozenset({int(Modulation.AM), int(Modulation.FM)})
+
+
+@dataclass(frozen=True)
+class PilotRadio:
+    """Une radio d'un pilote, telle qu'un client web peut la reprendre (AM ou FM, réglée)."""
+
+    index: int  # 1 à 10 dans SRS (la radio 0 est l'intercom, jamais listée)
+    freq_hz: float
+    modulation: int
+    guard_hz: float | None  # veille de la garde (`secFreq`), None sans veille
+    encrypted: bool
+    name: str  # nom de la radio dans l'avion (« AN/ARC-164 »), souvent vide
+
+    def as_dict(self) -> dict:
+        return {
+            "index": self.index,
+            "freq_mhz": round(self.freq_hz / 1e6, 6),
+            "modulation": _modulation_name(self.modulation),
+            "guard_mhz": None if self.guard_hz is None else round(self.guard_hz / 1e6, 6),
+            "encrypted": self.encrypted,
+            "name": self.name,
+        }
+
+
+def _number(value) -> float | None:
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
+def _read_radios(radio_info: dict) -> tuple[PilotRadio, ...]:
+    radios = radio_info.get("radios")
+    if not isinstance(radios, list):
+        return ()
+    out = []
+    for index, r in enumerate(radios[:11]):
+        if index == 0 or not isinstance(r, dict):
+            continue  # intercom
+        freq, modulation, sec = _number(r.get("freq")), r.get("modulation"), _number(r.get("secFreq"))
+        # Une radio coupée vaut 1 Hz dans SRS (0 dans le script DCS) : rien à suivre en dessous de 100 Hz.
+        if freq is None or freq < 100 or modulation not in _FOLLOWABLE_MODULATIONS:
+            continue
+        name = r.get("Name")
+        out.append(
+            PilotRadio(
+                index=index,
+                freq_hz=freq,
+                modulation=modulation,
+                guard_hz=sec if sec is not None and sec >= 100 else None,
+                encrypted=r.get("enc") is True,
+                name=name if isinstance(name, str) else "",
+            )
+        )
+    return tuple(out)
+
+
 @dataclass
 class _Peer:
     name: str
     coalition: int
+    unit: str = ""  # type d'avion (« F-16C_50 ») ; place sans avion : son nom (« Spectator »)
+    unit_id: int = 0
+    gateway_client: bool = False  # client virtuel d'une passerelle
+    radios: tuple[PilotRadio, ...] = ()
 
 
 class ServerReceiver:
@@ -235,6 +308,9 @@ class ServerReceiver:
         # modifiable : l'étape (c) y ajoutera les clients virtuels.
         self.own_guids: set[str] = {*own_guids, self.conn.guid}
         self.directory: dict[str, _Peer] = {}
+        # Pilotes suivables (voir `pilots`) : le numéro change à chaque changement de la liste
+        self.pilots_version = 0
+        self._pilots_signature: tuple = ()
         # Réglages du serveur, lus dans le SYNC (`ServerSettings`) : voir `hears`.
         self.coalition_security = False
         self.lobby_frequencies_hz: tuple[float, ...] = ()
@@ -369,6 +445,7 @@ class ServerReceiver:
             c = msg.get("Client")
             if isinstance(c, dict):
                 self.directory.pop(c.get("ClientGuid"), None)
+        self._check_pilots()
 
     def _read_settings(self, settings: dict) -> None:
         """Réglages du serveur qui décident de ce qu'un client entend : sécurité par coalition et fréquences
@@ -396,9 +473,61 @@ class ServerReceiver:
             return
         name = c.get("Name")
         coalition = c.get("Coalition")
-        self.directory[guid] = _Peer(
-            name if isinstance(name, str) else "", coalition if isinstance(coalition, int) else 0
+        peer = _Peer(name if isinstance(name, str) else "", coalition if isinstance(coalition, int) else 0)
+        peer.gateway_client = c.get("GatewayClient") is True
+        radio_info = c.get("RadioInfo")
+        if isinstance(radio_info, dict):
+            unit, unit_id = radio_info.get("unit"), radio_info.get("unitId")
+            peer.unit = unit if isinstance(unit, str) else ""
+            peer.unit_id = unit_id if isinstance(unit_id, int) and not isinstance(unit_id, bool) else 0
+            peer.radios = _read_radios(radio_info)
+        elif (old := self.directory.get(guid)) is not None:
+            # UPDATE : métadonnées seules, le serveur a retiré les radios du message
+            peer.unit, peer.unit_id, peer.radios = old.unit, old.unit_id, old.radios
+            peer.gateway_client = peer.gateway_client or old.gateway_client
+        self.directory[guid] = peer
+
+    # ------------------------------------------------------------------ pilotes suivables
+
+    def _followable(self, guid: str, peer: _Peer) -> bool:
+        """Un pilote humain dans un avion, avec au moins une radio AM ou FM réglée ; ni la passerelle (écoute,
+        TTS, clients web), ni un client externe, ni une place sans avion (spectateur, commandant…)."""
+        return (
+            guid not in self.own_guids
+            and guid not in self._virtual
+            and not peer.gateway_client
+            and bool(peer.unit)
+            and peer.unit not in _NOT_A_PILOT
+            and 0 < peer.unit_id < _SLOT_UNIT_ID
+            and peer.unit_id != UNIT_ID
+            and bool(peer.radios)
         )
+
+    def pilots(self) -> list[dict]:
+        """Les pilotes qu'un client web peut suivre, par coalition (bleus, rouges, neutres) puis par nom."""
+        found = [(g, p) for g, p in self.directory.items() if self._followable(g, p)]
+        found.sort(key=lambda gp: ({2: 0, 1: 1}.get(gp[1].coalition, 2), gp[1].name.casefold(), gp[0]))
+        return [
+            {
+                "id": guid,
+                "name": peer.name,
+                "coalition": peer.coalition,
+                "unit": peer.unit,
+                "radios": [r.as_dict() for r in peer.radios],
+            }
+            for guid, peer in found
+        ]
+
+    def _check_pilots(self) -> None:
+        """Change `pilots_version` quand la liste des pilotes suivables change (pas sur un mouvement)."""
+        signature = tuple(
+            (g, p.name, p.coalition, p.unit, p.radios)
+            for g, p in sorted(self.directory.items())
+            if self._followable(g, p)
+        )
+        if signature != self._pilots_signature:
+            self._pilots_signature = signature
+            self.pilots_version += 1
 
     # ------------------------------------------------------------------ voix (UDP)
 

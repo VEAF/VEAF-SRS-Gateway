@@ -280,6 +280,7 @@ class WebSession:
         self._declared_at = -REDECLARE_MIN_S  # horloge de la dernière déclaration
         self._closed = False
         self.expired = False  # durée maximale atteinte : fermeture imminente
+        self._pilots_sent = -1  # `pilots_version` de la réception à la dernière liste envoyée
 
     # ------------------------------------------------------------------ cycle de vie
 
@@ -309,12 +310,20 @@ class WebSession:
                 "max_radios": self.config.max_radios,
                 "max_tx_s": self.config.max_tx_s,
                 "max_tx_frequencies": self.config.max_tx_frequencies,
-                "protocol": 2,
+                "protocol": 3,
                 "max_session_s": self.config.max_session_s,
                 "tx_per_minute": self.ticket.tx_per_minute,
                 "connected": self.receiver.connected,
             }
         )
+        await self.send_pilots()
+
+    async def send_pilots(self) -> None:
+        """Envoie la liste des pilotes suivables si elle a changé depuis le dernier envoi (protocole 3)."""
+        version = self.receiver.pilots_version
+        if version != self._pilots_sent:
+            self._pilots_sent = version
+            await self.send_json({"type": "pilots", "pilots": self.receiver.pilots()})
 
     async def close(self) -> None:
         if self._closed:
@@ -344,6 +353,8 @@ class WebSession:
             if self.receiver.connected != connected:
                 connected = self.receiver.connected
                 await self.send_json({"type": "status", "connected": connected})
+            # Un pilote suivi a changé de fréquence : le navigateur le sait au plus une seconde après
+            await self.send_pilots()
             if heard is not None:
                 await self.relay(heard)
 
