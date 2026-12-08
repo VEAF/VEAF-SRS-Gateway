@@ -705,10 +705,44 @@ async def test_guard_watch_declared_and_heard_in_red(hub):
     assert sock.voice_guard() == [(2, 0b1, 0b1), (1, 0b1, 0), (2, 0b1, 0b1), (1, 0b1, 0)]
 
 
+async def test_guard_call_heard_on_one_radio_only(hub):
+    """Comme SRS : une radio par segment. Trois radios en veille de 243.0 : l'appel est joué une fois."""
+    h, rx, srs = hub
+    radios = ((251.0, "AM", 243.0), (124.0, "AM", 243.0), (225.0, "AM", 243.0))
+    session, sock = await open_session(h, srs.port, radios=radios)
+    srs.inject_voice(pilot_packet(1, freqs=((F243, 0, 0),)))
+    await until(lambda: rx.stats.packets >= 1)
+    await pump_once(session)
+    assert sock.voice_guard() == [(2, 0b1, 0b1)]
+
+
+async def test_guard_call_with_a_radio_tuned_on_the_guard(hub):
+    """Une radio réglée sur 243.0 à côté de radios en veille : la première par index l'emporte, comme SRS
+    (`CanHearTransmission` regarde chaque radio dans l'ordre, sa fréquence puis sa garde)."""
+    h, rx, srs = hub
+    session, sock = await open_session(h, srs.port, radios=((243.0, "AM"), (251.0, "AM", 243.0)))
+    srs.inject_voice(pilot_packet(1, freqs=((F243, 0, 0),)))
+    await until(lambda: rx.stats.packets >= 1)
+    await pump_once(session)
+    assert sock.voice_guard() == [(1, 0b1, 0)]  # radio 1, sur sa fréquence : trame de type 1
+    session2, sock2 = await open_session(
+        h, srs.port, radios=((251.0, "AM", 243.0), (243.0, "AM")), user="autre", nickname="Autre"
+    )
+    srs.inject_voice(pilot_packet(2, freqs=((F243, 0, 0),)))
+    await until(lambda: rx.stats.packets >= 2)
+    await pump_once(session2)
+    assert sock2.voice_guard() == [(2, 0b1, 0b1)]  # radio 1, sur sa veille, avant la radio 2
+
+
 async def test_tune_guard_validation(hub):
     h, rx, srs = hub
     session, sock = await open_session(h, srs.port, radios=((251.0, "AM", 251.0),))
     assert "guard_mhz" in sock.of("error")[-1]["message"]
+    assert sock.of("tuned") == []
+    await session.on_text(
+        json.dumps({"type": "tune", "radios": [{"freq_mhz": 30.0, "modulation": "FM", "guard_mhz": 243.0}]})
+    )
+    assert "AM" in sock.of("error")[-1]["message"]
     assert sock.of("tuned") == []
     await session.on_text(json.dumps({"type": "tune", "radios": [{"freq_mhz": 124.0, "guard_mhz": 121.5}]}))
     assert sock.of("tuned")[-1]["radios"][0]["guard_mhz"] == 121.5

@@ -378,30 +378,35 @@ class WebSession:
 
     def radio_mask(self, heard: Heard) -> tuple[int, int]:
         """Radios de l'utilisateur qui entendent ce paquet, et parmi elles celles qui l'entendent sur leur
-        veille de garde. Comme SRS (`PlayerRadioInfoBase.CanHearTransmission`) : la fréquence d'abord (à
-        500 Hz près, même modulation), puis la garde (à 500 Hz près, sans regarder la modulation) ; en clair
-        seulement.
+        veille de garde. Comme SRS (`PlayerRadioInfoBase.CanHearTransmission`) : une seule radio par
+        segment, la première par index qui l'entend, sur sa fréquence (à 500 Hz près, même modulation) ou
+        sinon sur sa garde (à 500 Hz près, sans regarder la modulation) ; en clair seulement. Un appel sur la
+        garde n'est donc joué qu'une fois, même si plusieurs radios la veillent.
         Comme SRS (`IRL_RADIO_TX`), les radios qui émettent n'entendent rien."""
         if not self.receiver.hears(self.coalition, heard):
             return 0, 0  # sécurité par coalition : un client de cette coalition ne l'entendrait pas
-        mask = guard = 0
+        guard = 0
         transmitting = self._tx.radios if self._tx is not None and self._tx.denied is None else 0
         segments = [  # (fréquence, modulation) des segments en clair
             (f, m)
             for f, m, e in zip(heard.frequencies_hz, heard.modulations, heard.encryptions, strict=True)
             if e == 0
         ]
-        for i, radio in enumerate(self.radios):
-            if transmitting >> i & 1:
-                continue
-            if any(m == radio.modulation and freq_close_enough(f, radio.freq_hz) for f, m in segments):
-                mask |= 1 << i
-            elif radio.guard_hz is not None and any(
-                freq_close_enough(f, radio.guard_hz) for f, _ in segments
-            ):
-                mask |= 1 << i
-                guard |= 1 << i
-        return mask, guard
+        main = 0
+        for f, m in segments:
+            for i, radio in enumerate(self.radios):
+                if transmitting >> i & 1:
+                    continue
+                if m == radio.modulation and freq_close_enough(f, radio.freq_hz):
+                    main |= 1 << i
+                    break
+                if radio.guard_hz is not None and freq_close_enough(f, radio.guard_hz):
+                    guard |= 1 << i
+                    break
+        # Une radio qui entend un segment sur sa fréquence n'est pas « en garde », même si un autre segment
+        # du paquet tombe sur sa veille
+        mask = main | guard
+        return mask, guard & ~main
 
     # ------------------------------------------------------------------ messages du navigateur
 
@@ -443,6 +448,9 @@ class WebSession:
                 if guard is not None and not self._is_guard(guard):
                     listed = ", ".join(f"{g:g}" for g in self.config.guard_frequencies_mhz)
                     error = f"radio : guard_mhz absent, null ou une fréquence de garde ({listed})"
+                    break
+                if guard is not None and mod != "AM":
+                    error = "radio : guard_mhz seulement sur une radio AM (les gardes sont en AM)"
                     break
                 radios.append(
                     Radio(mhz_to_hz(freq), int(Modulation[mod]), None if guard is None else mhz_to_hz(guard))

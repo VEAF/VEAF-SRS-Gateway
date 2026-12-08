@@ -443,6 +443,7 @@ Message texte du navigateur : `{"type": "tune", "coalition": 2, "radios": [{"fre
 De 0 à `max_radios` radios ; `coalition` 0, 1 ou 2.
 La radio i du navigateur est la radio i+1 du client virtuel.
 `guard_mhz` (facultatif, `null` ou absent : pas de veille) met la radio en veille sur une fréquence de garde de `guard_frequencies_mhz` : c'est le `secFreq` d'une radio SRS.
+Seulement sur une radio AM, comme les gardes : sinon `error`.
 `tuned` le renvoie pour chaque radio.
 
 Trames binaires (petit-boutiste) :
@@ -460,6 +461,8 @@ Trames binaires (petit-boutiste) :
 - Une trame descend si l'utilisateur l'entendrait dans SRS : même fréquence (à 500 Hz près), même modulation, en clair.
 - Veille de garde, comme SRS (`PlayerRadioInfoBase.CanHearTransmission`) : une radio entend aussi sa fréquence de garde, à 500 Hz près, sans condition de modulation.
   Sa fréquence passe avant : un paquet sur les deux compte comme reçu sur la fréquence.
+- Une seule radio par segment, comme SRS : la première par index qui l'entend, sur sa fréquence ou sinon sur sa garde.
+  Trois radios en veille de 243.0 jouent donc un appel une seule fois ; une radio réglée sur 243.0 l'entend sur sa fréquence si elle vient avant les radios en veille.
   Reçu sur la garde, il descend en type 2, et le navigateur l'affiche en rouge comme SRS.
   Les paquets chiffrés ne descendent pas : le navigateur n'a pas de clé.
 - Sécurité par coalition : la passerelle lit `COALITION_AUDIO_SECURITY` et `GLOBAL_LOBBY_FREQUENCIES` dans les réglages du serveur.
