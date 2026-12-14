@@ -272,13 +272,19 @@ def _read_radios(radio_info: dict) -> tuple[PilotRadio, ...]:
 # Le serveur SRS rediffuse le transpondeur de chaque client dans `RadioInfo.iff` (`Transponder.cs`,
 # SRS 2.4.1.0), avec chaque RADIO_UPDATE et chaque SYNC, dès qu'il change. `status` : 0 éteint, 1 normal,
 # 2 IDENT (le client repasse en normal au bout de 40 s). `mode1`, `mode2`, `mode3` : un entier, -1 éteint,
-# le code écrit en chiffres décimaux (0400 arrive en 400). `mode4` : un booléen. `control` : 0 lu dans le
-# cockpit, 1 réglé dans SRS, 2 absent. Le contrôleur du site s'en sert pour reconnaître un contact
-# (FEAT-CAMPAIGN-SITAC-CONTROLLER 17 de VMCT).
+# le code écrit en chiffres décimaux (0400 arrive en 400). `mode4` : un booléen. Le contrôleur du site s'en
+# sert pour reconnaître un contact (FEAT-CAMPAIGN-SITAC-CONTROLLER 17 de VMCT).
+#
+# `control` ne sert à rien ici. Dans `Transponder.cs`, l'enum `IFFControlMode` dit 0 COCKPIT (le script du
+# module règle le transpondeur), 1 OVERLAY (réglé dans SRS), 2 DISABLED (« not fitted at all »), et 2 est
+# la valeur par défaut. Mais `Transponder.Copy()` ne recopie pas `control`, et le client envoie au serveur
+# une copie (`DCSRadioSyncHandler` → `DCSPlayerRadioInfo.ConvertToRadioBase` → `iff.Copy()`) : sur le
+# réseau, `control` vaut toujours 2. Relevé en production le 2026-12-14 dans `clients-list.json` :
+# F-16C_50 en M3 7000 et M4, `status` 1, `control` 2.
+# Seul `status` décide : le serveur remet d'ailleurs à zéro un transpondeur éteint (`status` 0).
 
 _IFF_OFF = 0  # status
 _IFF_IDENT = 2  # status
-_IFF_NOT_FITTED = 2  # control
 
 
 @dataclass(frozen=True)
@@ -303,14 +309,12 @@ def _code(value, digits: int) -> str | None:
 
 
 def _read_transponder(radio_info: dict) -> Transponder | None:
-    """Le transpondeur de `RadioInfo.iff`, ou None : éteint, absent de l'avion, ou illisible."""
+    """Le transpondeur de `RadioInfo.iff`, ou None : éteint (`status` 0) ou illisible."""
     iff = radio_info.get("iff")
     if not isinstance(iff, dict):
         return None
-    status, control = iff.get("status"), iff.get("control")
-    if not isinstance(status, int) or isinstance(status, bool):
-        return None
-    if status == _IFF_OFF or control == _IFF_NOT_FITTED:
+    status = iff.get("status")
+    if not isinstance(status, int) or isinstance(status, bool) or status == _IFF_OFF:
         return None
     return Transponder(
         mode1=_code(iff.get("mode1"), 2),
