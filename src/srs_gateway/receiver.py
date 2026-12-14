@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import itertools
 import logging
 import time
@@ -266,6 +267,60 @@ def _read_radios(radio_info: dict) -> tuple[PilotRadio, ...]:
     return tuple(out)
 
 
+# --------------------------------------------------------------------------- transpondeurs
+#
+# Le serveur SRS rediffuse le transpondeur de chaque client dans `RadioInfo.iff` (`Transponder.cs`,
+# SRS 2.4.1.0), avec chaque RADIO_UPDATE et chaque SYNC, dès qu'il change. `status` : 0 éteint, 1 normal,
+# 2 IDENT (le client repasse en normal au bout de 40 s). `mode1`, `mode2`, `mode3` : un entier, -1 éteint,
+# le code écrit en chiffres décimaux (0400 arrive en 400). `mode4` : un booléen. `control` : 0 lu dans le
+# cockpit, 1 réglé dans SRS, 2 absent. Le contrôleur du site s'en sert pour reconnaître un contact
+# (FEAT-CAMPAIGN-SITAC-CONTROLLER 17 de VMCT).
+
+_IFF_OFF = 0  # status
+_IFF_IDENT = 2  # status
+_IFF_NOT_FITTED = 2  # control
+
+
+@dataclass(frozen=True)
+class Transponder:
+    """Le transpondeur allumé d'un client : codes en texte, zéros de tête remis ; None : mode éteint."""
+
+    mode1: str | None
+    mode2: str | None
+    mode3: str | None
+    mode4: bool
+    ident: bool
+
+    def as_dict(self) -> dict:
+        return dataclasses.asdict(self)
+
+
+def _code(value, digits: int) -> str | None:
+    """Un code de transpondeur en texte sur `digits` chiffres ; None pour un mode éteint (-1) ou illisible."""
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        return None
+    return f"{value:0{digits}d}"
+
+
+def _read_transponder(radio_info: dict) -> Transponder | None:
+    """Le transpondeur de `RadioInfo.iff`, ou None : éteint, absent de l'avion, ou illisible."""
+    iff = radio_info.get("iff")
+    if not isinstance(iff, dict):
+        return None
+    status, control = iff.get("status"), iff.get("control")
+    if not isinstance(status, int) or isinstance(status, bool):
+        return None
+    if status == _IFF_OFF or control == _IFF_NOT_FITTED:
+        return None
+    return Transponder(
+        mode1=_code(iff.get("mode1"), 2),
+        mode2=_code(iff.get("mode2"), 4),
+        mode3=_code(iff.get("mode3"), 4),
+        mode4=iff.get("mode4") is True,
+        ident=status == _IFF_IDENT,
+    )
+
+
 @dataclass
 class _Peer:
     name: str
@@ -274,6 +329,8 @@ class _Peer:
     unit_id: int = 0
     gateway_client: bool = False  # client virtuel d'une passerelle
     radios: tuple[PilotRadio, ...] = ()
+    seat: int = 0  # place dans un biplace : 0 à l'avant
+    transponder: Transponder | None = None
 
 
 class ServerReceiver:
@@ -478,22 +535,26 @@ class ServerReceiver:
         # `GatewayClient` n'est vrai que dans le SYNC : le serveur ne le recopie pas dans les RADIO_UPDATE
         # qu'il rediffuse (`ServerSync.SendFullRadioUpdate`). Un client vu passerelle le reste.
         peer.gateway_client = c.get("GatewayClient") is True or (old is not None and old.gateway_client)
+        seat = c.get("Seat")
+        peer.seat = seat if isinstance(seat, int) and not isinstance(seat, bool) else 0
         radio_info = c.get("RadioInfo")
         if isinstance(radio_info, dict):
             unit, unit_id = radio_info.get("unit"), radio_info.get("unitId")
             peer.unit = unit if isinstance(unit, str) else ""
             peer.unit_id = unit_id if isinstance(unit_id, int) and not isinstance(unit_id, bool) else 0
             peer.radios = _read_radios(radio_info)
+            peer.transponder = _read_transponder(radio_info)
         elif old is not None:
             # UPDATE : métadonnées seules, le serveur a retiré les radios du message
             peer.unit, peer.unit_id, peer.radios = old.unit, old.unit_id, old.radios
+            peer.transponder = old.transponder
         self.directory[guid] = peer
 
     # ------------------------------------------------------------------ pilotes suivables
 
-    def _followable(self, guid: str, peer: _Peer) -> bool:
-        """Un pilote humain dans un avion, avec au moins une radio AM ou FM réglée ; ni la passerelle (écoute,
-        TTS, clients web), ni un client externe, ni une place sans avion (spectateur, commandant…)."""
+    def _in_aircraft(self, guid: str, peer: _Peer) -> bool:
+        """Un humain dans un avion ; ni la passerelle (écoute, TTS, clients web), ni un client externe, ni une
+        place sans avion (spectateur, commandant…)."""
         return (
             guid not in self.own_guids
             and guid not in self._virtual
@@ -502,8 +563,39 @@ class ServerReceiver:
             and peer.unit not in _NOT_A_PILOT
             and 0 < peer.unit_id < _SLOT_UNIT_ID
             and peer.unit_id != UNIT_ID
-            and bool(peer.radios)
         )
+
+    def _followable(self, guid: str, peer: _Peer) -> bool:
+        """Un pilote humain dans un avion (`_in_aircraft`), avec au moins une radio AM ou FM réglée."""
+        return self._in_aircraft(guid, peer) and bool(peer.radios)
+
+    def transponders(self) -> list[dict]:
+        """Les transpondeurs allumés, un par avion (`unit_id`, l'identifiant d'objet DCS de l'avion), avec les
+        noms SRS de son équipage. Dans un biplace, comme l'export LotATC de SRS (`ServerState.cs`) : le
+        transpondeur du siège avant, celui de l'arrière dans un F-14 (le RIO le règle)."""
+        crews: dict[int, list[_Peer]] = {}
+        for guid, peer in sorted(self.directory.items()):
+            if self._in_aircraft(guid, peer):
+                crews.setdefault(peer.unit_id, []).append(peer)
+        out = []
+        for unit_id, crew in crews.items():
+            crew.sort(key=lambda p: (p.seat, p.name.casefold()))
+            chosen = crew[0]
+            if chosen.unit.startswith("F-14"):
+                chosen = next((p for p in crew if p.seat > 0), chosen)
+            if chosen.transponder is None:
+                continue
+            out.append(
+                {
+                    "unit_id": unit_id,
+                    "unit": chosen.unit,
+                    "names": [p.name for p in crew],
+                    "coalition": chosen.coalition,
+                    **chosen.transponder.as_dict(),
+                }
+            )
+        out.sort(key=lambda t: t["unit_id"])
+        return out
 
     def pilots(self, guards_mhz: Iterable[float] | None = None, max_radios: int | None = None) -> list[dict]:
         """Les pilotes qu'un client web peut suivre, par coalition (bleus, rouges, neutres) puis par nom.

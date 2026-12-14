@@ -542,3 +542,105 @@ def test_malformed_radio_info_ignored(rx):
     client["RadioInfo"] = {"radios": "nope", "unit": 3, "unitId": "1"}
     rx._on_message(radio_update(client))
     assert rx.pilots() == []
+
+
+# --------------------------------------------------------------------------- transpondeurs
+
+
+def iff(status=1, mode1=51, mode2=-1, mode3=4201, mode4=True, control=1):
+    """Le transpondeur d'un client tel que SRS 2.4.1.0 le rediffuse (`RadioInfo.iff`, `Transponder.cs`)."""
+    return {"control": control, "mic": -1, "mode1": mode1, "mode2": mode2, "mode3": mode3, "mode4": mode4,
+            "status": status}  # fmt: skip
+
+
+def with_iff(client, **kw):
+    client["RadioInfo"]["iff"] = iff(**kw)
+    return client
+
+
+def test_transponder_read_from_radio_update(rx):
+    rx._on_message(radio_update(with_iff(radio_client(PILOT))))
+    assert rx.transponders() == [
+        {
+            "unit_id": 16777729,
+            "unit": "F-16C_50",
+            "names": ["Zip"],
+            "coalition": 2,
+            "mode1": "51",
+            "mode2": None,
+            "mode3": "4201",
+            "mode4": True,
+            "ident": False,
+        }
+    ]
+
+
+def test_ident_and_leading_zeros(rx):
+    client = with_iff(radio_client(PILOT), status=2, mode1=5, mode3=400, mode2=1234, mode4=False)
+    rx._on_message(radio_update(client))
+    (t,) = rx.transponders()
+    assert (t["ident"], t["mode1"], t["mode2"], t["mode3"], t["mode4"]) == (True, "05", "1234", "0400", False)
+
+
+@pytest.mark.parametrize("kw", [{"status": 0}, {"control": 2}])
+def test_transponder_off_or_not_fitted_is_not_listed(rx, kw):
+    rx._on_message(radio_update(with_iff(radio_client(PILOT), **kw)))
+    assert rx.transponders() == []
+
+
+def test_transponder_kept_on_metadata_update(rx):
+    """Un UPDATE arrive sans RadioInfo : le transpondeur connu reste."""
+    rx._on_message(radio_update(with_iff(radio_client(PILOT))))
+    metadata = {"ClientGuid": PILOT, "Name": "Zip", "Coalition": 2}
+    rx._on_message({"MsgType": int(MsgType.UPDATE), "Client": metadata})
+    assert [t["mode3"] for t in rx.transponders()] == ["4201"]
+
+
+def test_transponder_of_a_client_with_no_radio_still_listed(rx):
+    """Le transpondeur ne dépend pas des radios : un pilote aux radios coupées l'a toujours."""
+    rx._on_message(radio_update(with_iff(radio_client(PILOT, radios={1: srs_radio()}))))
+    assert [t["names"] for t in rx.transponders()] == [["Zip"]]
+
+
+@pytest.mark.parametrize(
+    "client",
+    [
+        radio_client(PILOT, unit="Spectator", unit_id=100000001),
+        radio_client(PILOT, unit="EXTERNAL", unit_id=UNIT_ID),
+        radio_client(PILOT, unit="", unit_id=0),
+    ],
+)
+def test_no_transponder_for_a_place_without_aircraft(rx, client):
+    rx._on_message(radio_update(with_iff(client)))
+    assert rx.transponders() == []
+
+
+def test_two_seater_takes_the_front_seat(rx):
+    """Comme l'export LotATC de SRS (`ServerState.cs`) : le transpondeur du siège avant, deux noms."""
+    rx._on_message(radio_update(with_iff(radio_client(PILOT, unit="F-15ESE"), mode3=4201)))
+    rear = radio_client(WINGMAN, name="Mitch", unit="F-15ESE", Seat=1)
+    rx._on_message(radio_update(with_iff(rear, mode3=7777)))
+    (t,) = rx.transponders()
+    assert t["mode3"] == "4201" and t["names"] == ["Zip", "Mitch"]
+
+
+def test_f14_takes_the_rio(rx):
+    rx._on_message(radio_update(with_iff(radio_client(PILOT, unit="F-14B"), mode3=4201)))
+    rio = radio_client(WINGMAN, name="Mitch", unit="F-14B", Seat=1)
+    rx._on_message(radio_update(with_iff(rio, mode3=7777)))
+    (t,) = rx.transponders()
+    assert t["mode3"] == "7777" and t["names"] == ["Zip", "Mitch"]
+
+
+def test_two_seater_with_the_chosen_seat_off_is_not_listed(rx):
+    rx._on_message(radio_update(with_iff(radio_client(PILOT, unit="F-15ESE"), status=0)))
+    rx._on_message(radio_update(with_iff(radio_client(WINGMAN, name="Mitch", unit="F-15ESE", Seat=1))))
+    assert rx.transponders() == []
+
+
+def test_malformed_transponder_ignored(rx):
+    client = radio_client(PILOT)
+    for bad in ("nope", {"status": "2", "mode3": 4201}, {"status": 1, "mode3": True, "control": 1}):
+        client["RadioInfo"]["iff"] = bad
+        rx._on_message(radio_update(client))
+        assert all(t["mode3"] is None for t in rx.transponders())
