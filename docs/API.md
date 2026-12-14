@@ -573,3 +573,38 @@ Le composant du site redemande alors un ticket et se reconnecte tout seul, avec 
 | `max_tx_frequencies` | 4 | Fréquences d'une même émission |
 
 Mesure de charge : `docs/ETUDE.md`, §13.
+
+## Ajout du 2026-12-14 : transpondeurs {#transponders}
+
+Pour la fiche de contact du contrôleur de la SITAC (lot FEAT-CAMPAIGN-SITAC-CONTROLLER de VMCT, tickets 15 et 17) : un contrôleur demande au pilote un code de transpondeur et un IDENT, et reconnaît le contact sur la carte.
+
+### Ce que SRS diffuse
+
+Lu dans le source de SRS 2.4.1.0 (`ciribob/DCS-SimpleRadioStandalone`, tag `2.4.1.0`) ; pas encore relevé sur un vrai serveur.
+
+- Le transpondeur de chaque client est dans `RadioInfo.iff` (`Common/Models/Player/Transponder.cs`), que le serveur rediffuse avec chaque `RADIO_UPDATE` et chaque `SYNC` (`ServerSync.SendFullRadioUpdate`).
+  Le client SRS envoie un `RADIO_UPDATE` dès qu'il change (`DCSRadioSyncHandler.ProcessRadioInfoAsync`), sinon toutes les 60 s.
+- `status` : 0 éteint, 1 normal, 2 IDENT. Le client repasse en normal au bout de 40 s d'IDENT.
+- `mode1`, `mode2`, `mode3` : un entier, -1 pour un mode éteint ; le code écrit en chiffres décimaux, zéros de tête perdus (0400 arrive en `400`).
+- `mode4` : un booléen.
+- `control` : 0 lu dans le cockpit (le script du module : A-10C, F-16C, F/A-18C, F-14, F-15E, M-2000C…), 1 réglé dans l'overlay SRS, 2 pas de transpondeur.
+- Un `UPDATE` arrive sans `RadioInfo` : le transpondeur connu reste.
+
+### `GET /transponders`
+
+Clé `X-API-Key` comme les autres routes ; `srs_port` obligatoire.
+
+```json
+{"srs_port": 5002, "reception": true, "connected": true, "transponders": [
+  {"unit_id": 16777729, "unit": "F-16C_50", "names": ["Zip"], "coalition": 2,
+   "mode1": "51", "mode2": null, "mode3": "4201", "mode4": true, "ident": false}
+]}
+```
+
+- Un élément par avion : `unit_id` est `RadioInfo.unitId`, l'identifiant d'objet DCS de l'avion (`LoGetPlayerPlaneId`), celui que la mission lit dans `id_` ; `names` donne les noms SRS de son équipage.
+- Seuls les humains dans un avion comptent, comme pour [suivre un pilote](#suivre-un-pilote), mais sans condition sur les radios.
+- Un transpondeur éteint (`status` 0) ou absent (`control` 2) ne figure pas.
+- Les codes sont du texte, zéros de tête remis : `mode1` sur 2 chiffres, `mode2` et `mode3` sur 4 ; `null` pour un mode éteint.
+- `ident` est vrai pendant l'IDENT.
+- Dans un biplace, chaque siège est un client SRS sur le même `unitId` : la passerelle prend le transpondeur du siège avant, celui de l'arrière dans un F-14 (le RIO le règle), comme l'export LotATC de SRS (`ServerState.cs`).
+- `srs_port` inconnu : 404. Réception coupée sur ce serveur : `{"srs_port": …, "reception": false, "transponders": []}`.

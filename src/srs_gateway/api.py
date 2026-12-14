@@ -385,6 +385,18 @@ def create_app(gateway: Gateway) -> FastAPI:
             return
         await run_session(web, session, websocket.receive)
 
+    @app.get("/transponders", dependencies=[Depends(check_key)])
+    async def transponders(srs_port: int):
+        """Les transpondeurs allumés des pilotes d'un serveur SRS, un par avion (docs/API.md)."""
+        link = gateway.links.get(srs_port)
+        if link is None:
+            raise HTTPException(status_code=404, detail=f"srs_port inconnu : {srs_port}")
+        rx = link.receiver
+        if rx is None:
+            return {"srs_port": srs_port, "reception": False, "transponders": []}
+        found = rx.transponders()
+        return {"srs_port": srs_port, "reception": True, "connected": rx.connected, "transponders": found}
+
     @app.get("/activity", dependencies=[Depends(check_key)])
     async def activity(srs_port: int | None = None):
         """Ce que la réception entend : transmissions en cours et historique court, par serveur."""

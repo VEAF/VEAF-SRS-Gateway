@@ -31,7 +31,9 @@ Licence : GPL-3.0 (voir `LICENSE`).
   Les pilotes la voient comme un spectateur de plus, « VEAF Écoute », dans la liste des clients.
   Une interface interne d'abonnement par fréquence prépare le client web.
   Détail : [docs/API.md](docs/API.md), « Ajout du 2026-12-07 (quater) : réception ».
-- API HTTP : `POST /say`, `POST /play`, `GET /health`, `GET /activity`, avec une clé en en-tête `X-API-Key` ; une clé par client (le bot, le site), dont le nom apparaît dans les journaux.
+- Transpondeurs : la connexion d'écoute garde le transpondeur que SRS diffuse pour chaque pilote (codes des modes 1 à 4, IDENT), et `GET /transponders` le sert au bot, un par avion, avec l'identifiant DCS de l'avion.
+  La SITAC du site s'en sert pour qu'un contrôleur reconnaisse un contact. Détail : [docs/API.md](docs/API.md), « Ajout du 2026-12-14 : transpondeurs ».
+- API HTTP : `POST /say`, `POST /play`, `GET /health`, `GET /activity`, `GET /transponders`, avec une clé en en-tête `X-API-Key` ; une clé par client (le bot, le site), dont le nom apparaît dans les journaux.
 - Client web : un membre du site écoute et parle depuis son navigateur, par un WebSocket relayé par le nginx du site.
   Le site demande un ticket à usage unique (`POST /web/tickets`) ; chaque utilisateur web devient un client virtuel SRS, « WEB <pseudo> », que les pilotes voient et entendent.
   La passerelle relaie l'Opus tel quel dans les deux sens, sans le décoder.

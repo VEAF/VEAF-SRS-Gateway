@@ -357,3 +357,40 @@ async def test_activity_reception_off(fake_srs, opus_lib):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gw") as client:
         r = await client.get("/activity", headers=H)
     assert r.json() == {"servers": [{"srs_port": fake_srs.port, "reception": False}]}
+
+
+async def test_transponders(setup, fake_srs):
+    """Le transpondeur qu'un pilote règle dans SRS, servi avec l'identifiant d'objet DCS de son avion."""
+    from srs_gateway.protocol import short_guid
+
+    client, gateway, _, port = setup
+    rx = gateway.links[port].receiver
+    pilot = short_guid()
+    iff = {"control": 1, "mic": -1, "mode1": -1, "mode2": -1, "mode3": 4201, "mode4": False, "status": 2}
+    radio_info = {"iff": iff, "radios": [], "unit": "F-16C_50", "unitId": 16777729}
+    sent = {"ClientGuid": pilot, "Name": "Zip", "Coalition": 2, "RadioInfo": radio_info}
+    fake_srs.send_tcp({"MsgType": int(MsgType.RADIO_UPDATE), "Client": sent})
+    await fake_srs.wait_for(lambda: rx.transponders())
+    r = await client.get("/transponders", params={"srs_port": port}, headers=H)
+    assert r.status_code == 200
+    assert r.json() == {
+        "srs_port": port,
+        "reception": True,
+        "connected": True,
+        "transponders": [
+            {"unit_id": 16777729, "unit": "F-16C_50", "names": ["Zip"], "coalition": 2, "mode1": None,
+             "mode2": None, "mode3": "4201", "mode4": False, "ident": True},
+        ],
+    }  # fmt: skip
+    assert (await client.get("/transponders", params={"srs_port": 1}, headers=H)).status_code == 404
+    assert (await client.get("/transponders", params={"srs_port": port})).status_code == 401
+
+
+async def test_transponders_reception_off(fake_srs, opus_lib):
+    settings = Settings(clients=(ApiClient("bot", KEY),), servers=[ServerConfig(fake_srs.port, fake_srs.host,
+                                                                                 receive=False)])  # fmt: skip
+    gateway = Gateway(settings, FakeTts(), opus_lib, timing=FAST)
+    app = create_app(gateway)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gw") as client:
+        r = await client.get("/transponders", params={"srs_port": fake_srs.port}, headers=H)
+    assert r.json() == {"srs_port": fake_srs.port, "reception": False, "transponders": []}
