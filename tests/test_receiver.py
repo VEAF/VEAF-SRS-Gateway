@@ -582,10 +582,23 @@ def test_ident_and_leading_zeros(rx):
     assert (t["ident"], t["mode1"], t["mode2"], t["mode3"], t["mode4"]) == (True, "05", "1234", "0400", False)
 
 
-@pytest.mark.parametrize("kw", [{"status": 0}, {"control": 2}])
-def test_transponder_off_or_not_fitted_is_not_listed(rx, kw):
-    rx._on_message(radio_update(with_iff(radio_client(PILOT), **kw)))
+@pytest.mark.parametrize("control", [0, 1, 2])
+def test_transponder_off_is_not_listed(rx, control):
+    rx._on_message(radio_update(with_iff(radio_client(PILOT), status=0, control=control)))
     assert rx.transponders() == []
+
+
+def test_transponder_listed_whatever_control_says(rx):
+    """Relevé en production le 2026-12-14 (Paluche, F-16C_50) : M3 7000 et M4 allumés, `control` à 2.
+
+    `Transponder.Copy()` de SRS ne recopie pas `control` : sur le réseau, il vaut toujours 2.
+    """
+    paluche = {"control": 2, "mic": -1, "mode1": -1, "mode2": -1, "mode3": 7000, "mode4": True, "status": 1}
+    client = radio_client(PILOT, name="Paluche")
+    client["RadioInfo"]["iff"] = paluche
+    rx._on_message(radio_update(client))
+    (t,) = rx.transponders()
+    assert (t["mode1"], t["mode2"], t["mode3"], t["mode4"], t["ident"]) == (None, None, "7000", True, False)
 
 
 def test_transponder_kept_on_metadata_update(rx):
