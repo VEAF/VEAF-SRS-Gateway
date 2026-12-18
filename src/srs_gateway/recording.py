@@ -31,7 +31,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .ogg import ogg_opus
+from .ogg import MAX_PACKET, ogg_opus
 from .opus import Decoder, Encoder, OpusError
 from .protocol import FRAME_MS, FRAME_SAMPLES, SAMPLE_RATE, Modulation
 
@@ -121,7 +121,7 @@ class Clip:
     def add(self, number: int, opus: bytes, wall: float, max_frames: int) -> None:
         """Range une trame. Le rang vient du numéro de paquet (l'écart à l'arrivée ne déforme pas la voix) ;
         un numéro incohérent se rabat sur l'heure d'arrivée. Un numéro déjà vu (relais) est écarté."""
-        if number in self._numbers:
+        if number in self._numbers or not opus or len(opus) > MAX_PACKET:
             return
         self._numbers.add(number)
         if len(self._numbers) > 256:
@@ -129,7 +129,9 @@ class Clip:
         index = number - self.first_number
         if not 0 < index - self.last_index <= MAX_JUMP:
             index = max(self.last_index + 1, round((wall - self.started_at) / FRAME_S))
-        if len(self.frames) >= max_frames:
+        # La borne porte sur le rang, pas seulement le nombre de trames : des paquets espacés ou des sauts de
+        # numéro ne font pas grossir l'émission au-delà de `max_transmission_s` (mémoire du mixage).
+        if index >= max_frames:
             self.truncated = True
             return
         self.frames.append((index, opus))
@@ -153,7 +155,8 @@ class RecordingStats:
 class MissionClock:
     """Heure mission d'un serveur, d'après ce que le bot en dit (`PUT /recordings/clock`).
 
-    SRS ne la connaît pas. L'horloge mission s'arrête quand le serveur est en pause, l'horloge réelle non (D8).
+    SRS ne la connaît pas. L'horloge mission s'arrête quand le serveur est en pause, l'horloge réelle
+    non (D8).
     """
 
     def __init__(self):
@@ -260,6 +263,14 @@ class Recorder:
             self._thread.join(timeout=30)
             self._thread = None
 
+    def flush(self, timeout: float = 30) -> bool:
+        """Attend que les émissions déjà terminées soient écrites (bloquant). Faux si le délai passe."""
+        if self._thread is None:
+            return self._jobs.empty()
+        done = threading.Event()
+        self._jobs.put(done)
+        return done.wait(timeout)
+
     def enabled(self, srs_port: int) -> bool:
         return srs_port in self.srs_ports
 
@@ -357,7 +368,9 @@ class Recorder:
                     job = None
                 if job is _STOP:
                     return
-                if job is not None:
+                if isinstance(job, threading.Event):
+                    job.set()
+                elif job is not None:
                     try:
                         self._store(db, job)
                     except Exception:
@@ -391,13 +404,12 @@ class Recorder:
         day = datetime.fromtimestamp(clip.started_at, UTC).strftime("%Y-%m-%d")
         with db:  # une transaction : sans fichier écrit, pas de ligne
             cur = db.execute(
-                "INSERT INTO transmissions (srs_port, started_at, ended_at, mission_time_s, frequency_hz, "
-                "modulation, encryption, coalition, sender, origin_guid, unit, unit_id, kind, site_user, "
-                "frames, bytes, truncated, path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')",
+                f"INSERT INTO transmissions ({_COLUMNS.removeprefix('id, ')}) VALUES ({', '.join('?' * 18)})",
                 (
                     clip.srs_port, clip.started_at, clip.ended_at, clip.mission_time_s, clip.frequency_hz,
-                    clip.modulation, clip.encryption, clip.coalition, clip.sender, clip.origin_guid, clip.unit,
-                    clip.unit_id, clip.kind, clip.site_user, len(clip.frames), size, int(clip.truncated),
+                    clip.modulation, clip.encryption, clip.coalition, clip.sender, clip.origin_guid,
+                    clip.unit, clip.unit_id, clip.kind, clip.site_user, len(clip.frames), size,
+                    int(clip.truncated), "",
                 ),
             )  # fmt: skip
             rel = f"{clip.srs_port}/{day}/{cur.lastrowid}.rec"

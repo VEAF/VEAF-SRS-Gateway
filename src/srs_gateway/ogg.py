@@ -14,6 +14,7 @@ from .protocol import FRAME_MS
 OGG_RATE = 48_000  # les positions Ogg Opus se comptent toujours à 48 kHz (RFC 7845, §4)
 FRAME_GRANULE = OGG_RATE * FRAME_MS // 1000  # 1920 pour une trame de 40 ms
 PACKETS_PER_PAGE = 50
+MAX_PACKET = 4000  # une trame plus grosse n'est pas de l'Opus (même borne que l'encodeur, `opus.py`)
 SERIAL = 0x56454146  # « VEAF » : un seul flux par fichier, le numéro n'a pas d'autre rôle
 
 
@@ -67,12 +68,16 @@ def ogg_opus(frames: Iterable[bytes], pre_skip: int = 0) -> Iterator[bytes]:
     """
     yield _page([opus_head(pre_skip)], 0, 0, 0x02)  # début de flux
     yield _page([opus_tags()], 0, 1, 0)
-    sequence, granule, batch = 2, 0, []
+    sequence, granule, batch, segments = 2, 0, [], 0
     for frame in frames:
-        if batch and len(batch) == PACKETS_PER_PAGE:
+        if len(frame) > MAX_PACKET:
+            raise ValueError(f"trame Opus de {len(frame)} octets (au plus {MAX_PACKET})")
+        need = len(frame) // 255 + 1
+        if batch and (len(batch) == PACKETS_PER_PAGE or segments + need > 255):
             yield _page(batch, granule, sequence, 0)
-            sequence, batch = sequence + 1, []
+            sequence, batch, segments = sequence + 1, [], 0
         batch.append(frame)
+        segments += need
         granule += FRAME_GRANULE
     # La dernière page porte la fin de flux, même vide (un fichier sans audio reste lisible).
     yield _page(batch, granule, sequence, 0x04)

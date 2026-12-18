@@ -17,7 +17,7 @@ import dataclasses
 import itertools
 import logging
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -390,6 +390,8 @@ class ServerReceiver:
         self._virtual: dict[str, dict] = {}
         self._declared: set[str] = set()
         self._virtual_lock = asyncio.Lock()
+        # Paquets de la radio du site déjà enregistrés à l'émission : (GUID, numéro)
+        self._sent: OrderedDict[tuple[str, int], None] = OrderedDict()
 
     # ------------------------------------------------------------------ cycle de vie
 
@@ -680,8 +682,9 @@ class ServerReceiver:
         if not own:
             for i in idx:
                 self._track(pkt, i, name, coalition, now, wall)
-        # La radio du site s'enregistre à l'émission (`record_outgoing`) : son éventuel retour est écarté.
-        if self.recorder is not None and pkt.origin_guid not in self._virtual:
+        # La radio du site s'enregistre à l'émission (`record_outgoing`) : son éventuel retour est écarté,
+        # s'il porte le GUID et le numéro d'un paquet réellement envoyé (un GUID copié ne suffit pas).
+        if self.recorder is not None and (pkt.origin_guid, pkt.packet_number) not in self._sent:
             in_aircraft = peer is not None and self._in_aircraft(pkt.origin_guid, peer)
             for i in idx:
                 self.recorder.feed(
@@ -700,6 +703,9 @@ class ServerReceiver:
         """Enregistre un paquet de la radio du site, au moment où la passerelle l'envoie (D6)."""
         if self.recorder is None:
             return
+        self._sent[(pkt.origin_guid, pkt.packet_number)] = None
+        if len(self._sent) > 2000:  # 80 s de voix d'un utilisateur web : un retour arrive bien avant
+            self._sent.popitem(last=False)
         for f, m, e in zip(pkt.frequencies, pkt.modulations, pkt.encryptions, strict=True):
             self.recorder.feed(
                 self.srs_port, pkt.origin_guid, f, m, e, pkt.packet_number, pkt.audio, sender, coalition,
