@@ -181,10 +181,22 @@ class MissionClock:
         return round(mission if paused else mission + max(0.0, elapsed), 3)
 
 
-def _chunks(f, size: int = 64 * 1024) -> Iterator[bytes]:
-    with f:
-        while chunk := f.read(size):
-            yield chunk
+class Chunks:
+    """Le contenu d'un fichier temporaire, par morceaux ; `close` le ferme même s'il n'a jamais été lu
+    (l'API l'appelle à la fin de la réponse, quoi qu'il arrive)."""
+
+    def __init__(self, f, size: int = 64 * 1024):
+        self._f, self._size = f, size
+
+    def __iter__(self) -> Iterator[bytes]:
+        try:
+            while chunk := self._f.read(self._size):
+                yield chunk
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        self._f.close()
 
 
 def read_rec(path: Path) -> list[tuple[int, bytes]]:
@@ -588,7 +600,7 @@ class Recorder:
 
     def mix(
         self, srs_port: int, since: float, until: float, frequencies_hz: Iterable[float] | None = None
-    ) -> Iterator[bytes]:
+    ) -> Chunks:
         """Toutes les émissions d'une période (ou de quelques fréquences) mêlées en une piste Ogg Opus.
 
         La piste commence à `since` et dure jusqu'à `until` : la seconde n de la piste est l'heure
@@ -601,7 +613,7 @@ class Recorder:
         # pas de la vitesse à laquelle le client lit la réponse.
         if not self._mixing.acquire(blocking=False):
             raise MixBusy("un mixage est déjà en cours")
-        out = tempfile.SpooledTemporaryFile(max_size=8 * 2**20)  # noqa: SIM115 : fermé par _chunks
+        out = tempfile.SpooledTemporaryFile(max_size=8 * 2**20)  # noqa: SIM115 : fermé par Chunks
         try:
             rows = self._select(srs_port, since, until, frequencies_hz, 100_000)
             total = max(0, round((until - since) / FRAME_S))
@@ -613,7 +625,7 @@ class Recorder:
             raise
         finally:
             self._mixing.release()
-        return _chunks(out)
+        return Chunks(out)
 
     def _mixed_frames(self, rows: list[sqlite3.Row], since: float, total: int) -> Iterator[bytes]:
         lib = self.opus_lib

@@ -18,6 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile
 
 from .audio import AudioError, decode_file
@@ -496,7 +497,8 @@ def create_app(gateway: Gateway) -> FastAPI:
             pages = await asyncio.to_thread(recorder.mix, srs_port, t0, t1, frequencies_hz(frequencies))
         except MixBusy as e:
             raise HTTPException(status_code=429, detail=str(e)) from None
-        return StreamingResponse(pages, media_type="audio/ogg")
+        # Le fichier temporaire se ferme à la fin de la réponse, même si le client part avant de lire
+        return StreamingResponse(pages, media_type="audio/ogg", background=BackgroundTask(pages.close))
 
     @app.get("/recordings/{transmission_id}/audio", dependencies=[Depends(check_key)])
     async def recordings_audio(request: Request, transmission_id: int):
