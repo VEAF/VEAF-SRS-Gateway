@@ -180,3 +180,16 @@ async def test_mission_clock(setup):
     assert r.json() == {"srs_port": 5999, "recording": False}
     r = await client.put("/recordings/clock", json={"srs_port": port, "mission_time_s": -1}, headers=BOT)
     assert r.status_code == 400
+
+
+async def test_missing_file_is_a_clear_error(setup):
+    client, gateway, port = setup
+    speak(gateway, port, [b"\x01"] * 3, T0)
+    for f in gateway.recorder.directory.rglob("*.rec"):
+        f.unlink()
+    r = await client.get(
+        "/recordings", params={"srs_port": port, "since": SINCE, "until": UNTIL}, headers=SITE
+    )
+    [t] = r.json()["transmissions"]
+    r = await client.get(f"/recordings/{t['id']}/audio", headers=SITE)
+    assert r.status_code == 500 and r.json()["detail"] == "enregistrement illisible"

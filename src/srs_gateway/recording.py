@@ -142,6 +142,10 @@ class Clip:
         return self.started_at + (self.last_index + 1) * FRAME_S
 
 
+class MixBusy(RuntimeError):
+    """Un mixage est déjà en cours : un seul à la fois, pour ne pas prendre le cœur de la réception."""
+
+
 @dataclass
 class RecordingStats:
     recorded: int = 0  # émissions écrites depuis le démarrage
@@ -240,6 +244,7 @@ class Recorder:
         self._jobs: queue.Queue = queue.Queue()
         self._thread: threading.Thread | None = None
         self._low_disk_logged = 0.0
+        self._mixing = threading.Lock()
 
     # ------------------------------------------------------------------ cycle de vie
 
@@ -585,14 +590,23 @@ class Recorder:
         """
         if self.opus_lib is None:
             raise OpusError("libopus absente")
+        if self._mixing.locked():
+            raise MixBusy("un mixage est déjà en cours")
         rows = self._select(srs_port, since, until, frequencies_hz, 100_000)
         total = max(0, round((until - since) / FRAME_S))
         return ogg_opus(self._mixed_frames(rows, since, total), pre_skip=0)
 
     def _mixed_frames(self, rows: list[sqlite3.Row], since: float, total: int) -> Iterator[bytes]:
+        # Le verrou se prend ici, au premier morceau envoyé : un générateur jamais lu ne le garde pas.
+        # Deux demandes passées ensemble au contrôle de `mix` se suivent au lieu de se gêner.
+        with self._mixing:
+            yield from self._mixed_frames_locked(rows, since, total)
+
+    def _mixed_frames_locked(self, rows: list[sqlite3.Row], since: float, total: int) -> Iterator[bytes]:
         lib = self.opus_lib
         silence = self._silence()
         enc = Encoder(lib)
+        zero = np.zeros(FRAME_SAMPLES, dtype=np.int16)
         try:
             quiet = 0  # trames nulles d'affilée : les premières passent par l'encodeur, qui s'apaise
             pending = list(rows)
@@ -603,6 +617,15 @@ class Recorder:
                 while pending and round((pending[0]["started_at"] - since) * SAMPLE_RATE) < w1:
                     row = pending.pop(0)
                     decoded.append(self._decode(row, since))
+                decoded = [(f, p) for f, p in decoded if f + len(p) > w0]
+                if not decoded:  # personne ne parle dans la fenêtre : rien à décoder ni à additionner
+                    for _ in range(count):
+                        if quiet < 3:
+                            quiet += 1
+                            yield enc.encode(zero)
+                        else:
+                            yield silence
+                    continue
                 buf = np.zeros(w1 - w0, dtype=np.int32)
                 for first, pcm in decoded:
                     lo, hi = max(first, w0), min(first + len(pcm), w1)

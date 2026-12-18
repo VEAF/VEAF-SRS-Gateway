@@ -330,6 +330,18 @@ async def test_mix_places_each_transmission_at_its_time(recorder, opus_lib):
     assert np.abs(only_124[2 * SAMPLE_RATE : 3 * SAMPLE_RATE]).max() < 300
 
 
+def test_only_one_mix_at_a_time(recorder):
+    from srs_gateway.recording import MixBusy
+
+    first = recorder.mix(5002, T0, T0 + 10)
+    for _ in range(3):  # OpusHead, OpusTags, puis une page de son : le mixage tourne
+        next(first)
+    with pytest.raises(MixBusy):
+        recorder.mix(5002, T0, T0 + 10)
+    b"".join(first)  # fini : le verrou est rendu
+    assert b"".join(recorder.mix(5002, T0, T0 + 1))
+
+
 def test_mix_silence_costs_little(recorder):
     """Une heure de silence : la trame de silence recopiée, pas 90 000 encodages."""
     data = b"".join(recorder.mix(5002, T0, T0 + 3600))

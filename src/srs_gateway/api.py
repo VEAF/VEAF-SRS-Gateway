@@ -23,6 +23,7 @@ from starlette.datastructures import UploadFile
 from .audio import AudioError, decode_file
 from .gateway import Gateway, ServerLink
 from .protocol import Modulation, Position
+from .recording import MixBusy
 from .transmitter import Message, QueueFull
 from .tts import VoiceError
 from .web import DISCONNECTED, WebError, read_ticket, run_session
@@ -491,14 +492,21 @@ def create_app(gateway: Gateway) -> FastAPI:
         if not recorded_link(srs_port):
             raise HTTPException(status_code=404, detail=f"serveur {srs_port} non enregistré")
         t0, t1 = period(since, until, recording.max_mix_s)
-        pages = await asyncio.to_thread(recorder.mix, srs_port, t0, t1, frequencies_hz(frequencies))
+        try:
+            pages = await asyncio.to_thread(recorder.mix, srs_port, t0, t1, frequencies_hz(frequencies))
+        except MixBusy as e:
+            raise HTTPException(status_code=429, detail=str(e)) from None
         return StreamingResponse(pages, media_type="audio/ogg")
 
     @app.get("/recordings/{transmission_id}/audio", dependencies=[Depends(check_key)])
     async def recordings_audio(request: Request, transmission_id: int):
         """Une émission en Ogg Opus, ses trames telles que reçues."""
         require_recording_client(request)
-        pages = None if recorder is None else await asyncio.to_thread(recorder.audio, transmission_id)
+        try:
+            pages = None if recorder is None else await asyncio.to_thread(recorder.audio, transmission_id)
+        except (OSError, ValueError) as e:  # index sans fichier, fichier abîmé
+            log.error("Émission %d illisible : %s", transmission_id, e)
+            raise HTTPException(status_code=500, detail="enregistrement illisible") from None
         if pages is None:
             raise HTTPException(status_code=404, detail=f"émission inconnue : {transmission_id}")
         return StreamingResponse(pages, media_type="audio/ogg")

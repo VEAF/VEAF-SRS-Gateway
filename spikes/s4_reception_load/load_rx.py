@@ -1,7 +1,10 @@
 """Mesure de charge de la réception.
 
     python load_rx.py server N                    # faux SRS + N émetteurs simulés (processus à part)
-    python load_rx.py client PORT SUBS SECONDS N  # réception seule, mesurée (RSS : psapi, Windows)
+    python load_rx.py client PORT SUBS SECONDS N [DIR]  # réception seule, mesurée (RSS : psapi, Windows)
+
+Avec DIR : la réception enregistre aussi (FEAT-RADIO-RECORDING-REPLAY), dans DIR ; le CPU compté est celui
+de tout le processus, fil d'écriture compris.
 
 Le serveur attend la connexion Gateway, puis envoie N émetteurs × 25 paquets/s (81 octets d'Opus, comme
 mesuré en S1), chacun sur sa fréquence : 10 s de parole, 0,5 s de silence, et ainsi de suite.
@@ -22,6 +25,7 @@ from fakesrs import FakeSrsServer  # noqa: E402
 
 from srs_gateway.protocol import UNIT_ID, VoicePacket, short_guid  # noqa: E402
 from srs_gateway.receiver import ServerReceiver  # noqa: E402
+from srs_gateway.recording import Recorder  # noqa: E402
 from srs_gateway.srs_client import Timing  # noqa: E402
 
 
@@ -68,8 +72,12 @@ async def server(n_emitters: int):
             await asyncio.sleep(delay)
 
 
-async def client(port: int, subs: int, seconds: float, n_emitters: int):
-    rx = ServerReceiver(port, "127.0.0.1", "VEAF Écoute", timing=Timing())
+async def client(port: int, subs: int, seconds: float, n_emitters: int, directory: str | None = None):
+    recorder = None
+    if directory:
+        recorder = Recorder(directory, [port], None, min_free_mb=0)
+        recorder.start()
+    rx = ServerReceiver(port, "127.0.0.1", "VEAF Écoute", timing=Timing(), recorder=recorder)
     consumers = []
     got = [0]
 
@@ -94,10 +102,15 @@ async def client(port: int, subs: int, seconds: float, n_emitters: int):
         flush=True,
     )
     await rx.close()
+    if recorder is not None:
+        recorder.close()
+        st = recorder.stats[port]
+        print(f"enregistré : {st.recorded} émissions, {st.bytes} octets d'Opus, erreurs={st.errors}", flush=True)
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "server":
         asyncio.run(server(int(sys.argv[2])))
     else:
-        asyncio.run(client(int(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4]), int(sys.argv[5])))
+        rec_dir = sys.argv[6] if len(sys.argv) > 6 else None
+        asyncio.run(client(int(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4]), int(sys.argv[5]), rec_dir))
