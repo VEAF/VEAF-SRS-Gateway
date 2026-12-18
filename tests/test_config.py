@@ -188,6 +188,8 @@ def test_example_config_is_valid(monkeypatch):
     assert s.limits.max_queue == 20
     assert s.speech.words == frozenset(DEFAULT_WORDS)
     assert s.speech.spelled == frozenset(DEFAULT_SPELLED)
+    assert not any(x.record for x in s.servers)  # aucun serveur enregistré par défaut (D1)
+    assert s.recording.dir.as_posix().endswith("/data/recordings") and s.recording.retention_days == 30
 
 
 def test_example_config_commented_channels_are_valid(tmp_path, monkeypatch):
@@ -274,3 +276,44 @@ def test_web_defaults_and_overrides(tmp_path, monkeypatch):
         load_settings(write(tmp_path, BASE + "[web]\nmax_tx_frequencies = 0\n"))
     with pytest.raises(ConfigError, match="max_session_s"):
         load_settings(write(tmp_path, BASE + "[web]\nmax_session_s = 0\n"))
+
+
+def test_recording_is_off_by_default(tmp_path, monkeypatch):
+    monkeypatch.setenv(ENV_API_KEY, KEY)
+    s = load_settings(write(tmp_path, BASE))
+    assert s.servers[0].record is False
+    assert s.recording.retention_days == 30 and s.recording.dir == tmp_path / "recordings"
+    assert s.recording.clients == ()  # « site » n'est pas un client déclaré ici
+
+
+def test_recording_switched_on_per_server(tmp_path, monkeypatch):
+    monkeypatch.setenv("SRS_GATEWAY_KEY_SITE", "cle-du-site-0123456789")
+    text = (
+        '[[clients]]\nname = "site"\nkey_env = "SRS_GATEWAY_KEY_SITE"\n'
+        + BASE
+        + "record = true\n"
+        + '[[servers]]\nsrs_port = 5102\nhost = "srs.veaf.org"\n'
+        + '[recording]\ndir = "/data/recordings"\nretention_days = 7\nmax_mix_s = 600\n'
+    )
+    s = load_settings(write(tmp_path, text))
+    assert [(x.srs_port, x.record) for x in s.servers] == [(5002, True), (5102, False)]
+    assert s.recording.dir.as_posix().endswith("/data/recordings") and s.recording.dir.is_absolute()
+    assert (s.recording.retention_days, s.recording.max_mix_s, s.recording.clients) == (7, 600, ("site",))
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        ('record = "oui"\n', "record"),
+        ("receive = false\nrecord = true\n", "receive"),
+        ("[recording]\nretention_days = 0\n", "retention_days"),
+        ("[recording]\nretention_days = 1000\n", "retention_days"),
+        ('[recording]\ndir = ""\n', "dir"),
+        ("[recording]\nmin_free_mb = -1\n", "min_free_mb"),
+        ('record = true\n[recording]\nclients = ["inconnu"]\n', "inconnu"),
+    ],
+)
+def test_recording_invalid(tmp_path, monkeypatch, extra, message):
+    monkeypatch.setenv(ENV_API_KEY, KEY)
+    with pytest.raises(ConfigError, match=message):
+        load_settings(write(tmp_path, BASE + extra))

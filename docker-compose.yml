@@ -14,7 +14,7 @@ services:
       SRS_GATEWAY_CONFIG: /config/config.toml
     volumes:
       - ./config.toml:/config/config.toml:ro
-      - srs-gateway-data:/data # voix Piper (/data/voices) et cache TTS (/data/cache)
+      - srs-gateway-data:/data # voix Piper (/data/voices), cache TTS (/data/cache), enregistrements (/data/recordings)
     # Le proxy HTTPS (nginx-proxy) atteint le port 8080 par le réseau webproxy : voir
     # docker-compose.override.yml dans le README. Ce port publié en local sert aux contrôles sur docker2.
     ports:

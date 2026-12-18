@@ -5,7 +5,8 @@ Le serveur SRS envoie à un client marqué `Gateway` toutes les transmissions, t
 Les paquets arrivent tels que l'émetteur les a envoyés : la passerelle trie elle-même.
 
 Ce module ne garde aucun audio : seulement les transmissions en cours et un court historique de leurs
-métadonnées (`docs/ETUDE.md`, §8.3). Les paquets Opus ne font que passer, vers les abonnés.
+métadonnées (`docs/ETUDE.md`, §8.3). Les paquets Opus passent vers les abonnés et, sur un serveur
+`record = true` seulement, vers l'enregistreur (`recording.py`), qui les écrit.
 """
 
 from __future__ import annotations
@@ -16,12 +17,13 @@ import dataclasses
 import itertools
 import logging
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from .protocol import FRAME_MS, UNIT_ID, Modulation, MsgType, ProtocolError, VoicePacket, freq_close_enough
+from .recording import KIND_GATEWAY, KIND_SRS, KIND_WEB, Recorder
 from .srs_client import NotConnected, SrsConnection, Timing
 
 log = logging.getLogger(__name__)
@@ -350,8 +352,11 @@ class ServerReceiver:
         history_size: int = 50,
         queue_size: int = 50,
         timing: Timing | None = None,
+        recorder: Recorder | None = None,
     ):
         self.srs_port = srs_port
+        # Enregistreur : seulement sur un serveur `record = true` (sinon None, et rien n'est gardé)
+        self.recorder = recorder if recorder is not None and recorder.enabled(srs_port) else None
         self.close_after_s = close_after_s
         self.queue_size = queue_size
         self.conn = SrsConnection(
@@ -385,6 +390,8 @@ class ServerReceiver:
         self._virtual: dict[str, dict] = {}
         self._declared: set[str] = set()
         self._virtual_lock = asyncio.Lock()
+        # Paquets de la radio du site déjà enregistrés à l'émission : (GUID, numéro) → audio
+        self._sent: OrderedDict[tuple[str, int], bytes] = OrderedDict()
 
     # ------------------------------------------------------------------ cycle de vie
 
@@ -675,8 +682,36 @@ class ServerReceiver:
         if not own:
             for i in idx:
                 self._track(pkt, i, name, coalition, now, wall)
+        # La radio du site s'enregistre à l'émission (`record_outgoing`) : son éventuel retour est écarté,
+        # s'il reprend à l'identique un paquet réellement envoyé : GUID, numéro et audio (un GUID copié ne
+        # suffit pas à échapper à l'enregistrement).
+        if self.recorder is not None and self._sent.get((pkt.origin_guid, pkt.packet_number)) != pkt.audio:
+            in_aircraft = peer is not None and self._in_aircraft(pkt.origin_guid, peer)
+            for i in idx:
+                self.recorder.feed(
+                    self.srs_port, pkt.origin_guid, pkt.frequencies[i], pkt.modulations[i],
+                    pkt.encryptions[i], pkt.packet_number, pkt.audio, name, coalition,
+                    KIND_GATEWAY if own else KIND_SRS, now, wall, self.close_after_s,
+                    unit=peer.unit if in_aircraft else None,
+                    unit_id=peer.unit_id if in_aircraft else None,
+                )  # fmt: skip
         if self._subs:
             self._fan_out(pkt, idx, name, coalition, own, wall)
+
+    def record_outgoing(
+        self, pkt: VoicePacket, sender: str, coalition: int, site_user: str, now: float, wall: float
+    ) -> None:
+        """Enregistre un paquet de la radio du site, au moment où la passerelle l'envoie (D6)."""
+        if self.recorder is None:
+            return
+        self._sent[(pkt.origin_guid, pkt.packet_number)] = pkt.audio
+        if len(self._sent) > 2000:  # 80 s de voix d'un utilisateur web : un retour arrive bien avant
+            self._sent.popitem(last=False)
+        for f, m, e in zip(pkt.frequencies, pkt.modulations, pkt.encryptions, strict=True):
+            self.recorder.feed(
+                self.srs_port, pkt.origin_guid, f, m, e, pkt.packet_number, pkt.audio, sender, coalition,
+                KIND_WEB, now, wall, self.close_after_s, site_user=site_user,
+            )  # fmt: skip
 
     def _track(self, pkt: VoicePacket, i: int, name: str | None, coalition: int | None, now, wall) -> None:
         freq = pkt.frequencies[i]
@@ -743,6 +778,8 @@ class ServerReceiver:
         for key, tx in list(self._active.items()):
             if now - tx.last_seen > self.close_after_s:
                 self._close(key, tx)
+        if self.recorder is not None:
+            self.recorder.sweep(self.srs_port, now, self.close_after_s)
 
     def _close(self, key, tx: Transmission) -> None:
         del self._active[key]

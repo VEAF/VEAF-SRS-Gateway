@@ -315,7 +315,7 @@ Vérifié dans le code SRS 2.4.1.0 et contre un serveur SRS 2.4.1.0 local (test 
 - Elle se ferme après `close_after_ms` sans paquet (300 ms par défaut).
 - Les paquets de la passerelle sont ignorés : GUID d'origine ou d'envoi parmi ceux de ses connexions.
 - L'intercom (conversation interne d'un équipage) et les radios coupées sont ignorés.
-- Aucun audio n'est gardé.
+- Sans enregistrement (`record = true`, voir [« Ajout du 2026-12-18 : enregistrement »](#recording)), aucun audio n'est gardé.
   La passerelle garde seulement les transmissions en cours et les `history` dernières (50 par défaut) par serveur, en mémoire : début, fin, durée, fréquence, modulation, chiffrement, nom de l'émetteur, coalition, nombre de paquets.
   Un redémarrage efface tout.
 
@@ -610,3 +610,93 @@ Clé `X-API-Key` comme les autres routes ; `srs_port` obligatoire.
 - `ident` est vrai pendant l'IDENT.
 - Dans un biplace, chaque siège est un client SRS sur le même `unitId` : la passerelle prend le transpondeur du siège avant, celui de l'arrière dans un F-14 (le RIO le règle), comme l'export LotATC de SRS (`ServerState.cs`).
 - `srs_port` inconnu : 404. Réception coupée sur ce serveur : `{"srs_port": …, "reception": false, "transponders": []}`.
+
+## Ajout du 2026-12-18 : enregistrement {#recording}
+
+Pour rejouer un vol avec ses radios sur la SITAC du site, et les joindre au Tacview (lot FEAT-RADIO-RECORDING-REPLAY de VMCT, ticket 01 ; décisions D1 à D8 dans son `PRD.md`).
+Les voix sont des données personnelles : rien n'est enregistré sans `record = true` sur le serveur.
+
+### Ce qui est enregistré
+
+- Seulement sur les serveurs `record = true` dans `[[servers]]` (D1, défaut `false`). Ailleurs, rien n'est écrit, et la réception reste comme avant.
+  `record = true` demande `receive = true`.
+- Chaque émission terminée : ses trames Opus telles que reçues, sans réencodage, sans le silence qui l'entoure (D7). Une émission est assemblée comme dans la réception : un émetteur, une fréquence, fermée après `close_after_ms` de silence.
+- Ce qui a été émis, pas ce qu'un pilote a entendu : ni distance, ni relief, ni effets radio (D5). Les émissions chiffrées sont enregistrées avec leur indicateur `encrypted`.
+- Les messages de la passerelle (`/say`, `/play`) et la radio du site sont enregistrés aussi, marqués par `kind` (D6) :
+  - `srs` : un client SRS (pilote, contrôleur, AWACS…) ;
+  - `gateway` : un message de la passerelle ; `sender` est le nom de sa connexion (« VEAF Missions 1 »), celui que voient les pilotes ;
+  - `web` : la radio du site, enregistrée au moment où la passerelle l'envoie, avec l'identifiant de membre du site (pour l'effacement).
+- L'intercom et les radios coupées ne le sont pas, comme dans la réception.
+- Une émission plus longue que `max_transmission_s` (300 s) n'est gardée que jusque-là (`truncated`) : un micro bloqué ne remplit pas le disque.
+- Index : serveur, fréquence, modulation, chiffrement, coalition, nom SRS de l'émetteur, type et identifiant DCS de son avion (`unit`, `unit_id`, seulement pour un humain dans un avion), début et fin en heure réelle, heure mission au début (D8).
+
+### Heure mission (D8)
+
+SRS ne connaît pas l'heure mission. Le bot la donne :
+
+```
+PUT /recordings/clock
+{"srs_port": 5002, "mission_time_s": 3725.4, "paused": false}
+```
+
+- Chaque émission qui commence prend l'heure mission du dernier relevé, avancée du temps réel écoulé, sauf en pause (l'horloge mission s'arrête, l'horloge réelle non).
+- Sans relevé depuis 5 min, ou sans relevé du tout, `mission_time_s` vaut `null` : la relecture se cale alors sur l'heure réelle.
+- Un relevé toutes les 30 s et à chaque pause ou reprise suffit. Ce relevé n'est pas encore envoyé par le plugin `srsgateway` du bot.
+- Réponse : `{"srs_port": 5002, "recording": true}`, ou `false` pour un serveur non enregistré (le relevé est ignoré) ; `srs_port` inconnu : 404.
+- Toute clé déclarée peut l'envoyer.
+
+### Lecture et effacement
+
+Seuls les clients nommés dans `[recording].clients` (défaut `["site"]`) lisent et effacent ; un autre reçoit 403.
+Les heures sont en ISO 8601 ; sans fuseau, en UTC.
+
+`GET /recordings?srs_port=5002&since=2026-12-18T19:00:00Z&until=2026-12-18T22:30:00Z[&frequencies=251.0&frequencies=124.0]`
+
+```json
+{"srs_port": 5002, "recording": true, "transmissions": [
+  {"id": 812, "srs_port": 5002, "started_at": "2026-12-18T20:31:04.120Z", "ended_at": "2026-12-18T20:31:07.520Z",
+   "duration_s": 3.4, "mission_time_s": 3725.4, "frequency_mhz": 251.0, "modulation": "AM", "encrypted": false,
+   "coalition": 2, "sender": "Zip", "unit": "F-16C_50", "unit_id": 16777729, "kind": "srs", "truncated": false}
+]}
+```
+
+- Les émissions qui touchent la période, dans l'ordre où elles ont commencé ; au plus 10 000.
+- `frequencies` (MHz, facultatif, au plus `max_frequencies`) : seulement celles-là, à 500 Hz près.
+- Période à l'envers, ou plus longue que `max_list_s` (24 h) : 400. `srs_port` inconnu : 404.
+- Serveur non enregistré : `{"srs_port": …, "recording": false, "transmissions": []}`.
+
+`GET /recordings/{id}/audio` : l'émission en Ogg Opus (`audio/ogg`), lisible par un navigateur.
+Les trames sont celles reçues ; un paquet perdu devient 40 ms de silence. Émission inconnue : 404 ; fichier absent ou abîmé : 500.
+
+`GET /recordings/mix?srs_port=5002&since=…&until=…[&frequencies=…]` : une piste Ogg Opus de toute la période, émissions décodées, additionnées et réencodées.
+La seconde n de la piste est l'heure `since` + n : c'est la piste à poser sous un Tacview ou une relecture.
+Au plus `max_mix_s` (6 h) ; un seul mixage à la fois (sinon 429), calculé en entier avant d'être servi ; serveur non enregistré : 404.
+Le silence ne coûte presque rien ; la parole coûte un décodage et un encodage : mesuré 13 s de CPU pour 3 h dont 30 min de parole, sur le PC de David (Ryzen 7 7800X3D), sans doute le double sur docker2.
+
+`POST /recordings/delete` : efface sur demande (D3).
+
+```json
+{"sender": "Zip", "srs_port": 5002, "since": "2026-12-01T00:00:00Z", "until": "2026-12-18T23:59:59Z"}
+```
+
+- Une personne se désigne par `sender` (nom SRS, sans tenir compte de la casse) ou `site_user` (identifiant de membre, pour la radio du site) ; ou des émissions par `ids`.
+  Au moins l'un des trois, sinon 400. `srs_port`, `since` et `until` restreignent.
+- Le fichier et la ligne d'index partent ensemble. Réponse : `{"deleted": 3}`. Chaque effacement est journalisé avec le client qui l'a demandé.
+
+### Conservation (D3)
+
+Un balayage horaire efface les émissions commencées il y a plus de `retention_days` (30 jours).
+`GET /activity` donne pour un serveur enregistré `"recording": {"active", "pending", "recorded", "bytes", "errors", "skipped_low_disk", "purged", "deleted"}`, et `null` sinon.
+
+### Stockage
+
+- Dans `[recording].dir` (`/data/recordings` dans l'image, donc dans le volume `/data`) : `index.sqlite3`, puis `<srs_port>/<AAAA-MM-JJ>/<id>.rec`.
+- Un `.rec` est `SRSREC1\n` suivi, par trame, de son rang de 40 ms depuis le début de l'émission (uint32), sa longueur (uint16) et l'Opus. Le rang vient du numéro de paquet : un paquet en retard reprend sa place ; un relais qui renvoie le même paquet est écarté.
+- L'écoute n'attend jamais le disque : elle assemble en mémoire, un fil à part écrit.
+- Sous `min_free_mb` (1 Go) libres, plus rien n'est écrit, et le journal le dit en erreur (au plus toutes les 10 min).
+
+### Volume et charge
+
+- Taille : la voix SRS fait environ 81 octets par trame de 40 ms (mesure S1), soit 2 Ko/s ; avec le cadrage et l'index, 836 Ko sur disque pour 679 Ko d'Opus (spike S4). Compter **environ 10 Mo par heure de parole**.
+- Une soirée de 3 h avec une quinzaine de pilotes parle de l'ordre d'une heure, toutes fréquences confondues : **une dizaine de Mo par soirée et par serveur** (estimation, non mesurée sur un vrai vol). Trente jours de vols quotidiens sur un serveur font quelques centaines de Mo. docker2 avait 11 Go libres le 2026-12-18.
+- Charge (`spikes/s4_reception_load/load_rx.py … DIR`, 30 s après 5 s de chauffe, PC de David) : 10 émetteurs simultanés, 0,42 % d'un cœur sans enregistrement, 0,47 % avec ; 30 émetteurs, 0,94 % puis 1,62 %. Aucun paquet perdu, aucune erreur d'écriture.

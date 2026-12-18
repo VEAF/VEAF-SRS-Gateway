@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 import hmac
@@ -9,18 +10,21 @@ import json
 import logging
 import re
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile
 
 from .audio import AudioError, decode_file
 from .gateway import Gateway, ServerLink
 from .protocol import Modulation, Position
+from .recording import MixBusy
 from .transmitter import Message, QueueFull
 from .tts import VoiceError
 from .web import DISCONNECTED, WebError, read_ticket, run_session
@@ -82,6 +86,38 @@ class TicketIn(BaseModel):
     transmit: bool = False
     guard: bool = False
     tx_per_minute: int = Field(default=0, ge=0, le=1000)
+
+
+class ClockIn(BaseModel):
+    """Heure mission d'un serveur, envoyée par le bot (D8 de FEAT-RADIO-RECORDING-REPLAY)."""
+
+    model_config = ConfigDict(allow_inf_nan=False, extra="ignore")
+    srs_port: int = Field(gt=0, lt=65536)
+    mission_time_s: float = Field(ge=0)
+    paused: bool = False
+
+
+class DeleteIn(BaseModel):
+    """Effacement sur demande (D3) : des émissions désignées, ou celles d'une personne."""
+
+    model_config = ConfigDict(extra="ignore")
+    ids: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list, max_length=10_000)
+    sender: str | None = Field(default=None, min_length=1, max_length=64)
+    site_user: str | None = Field(default=None, min_length=1, max_length=64)
+    srs_port: int | None = Field(default=None, gt=0, lt=65536)
+    since: datetime | None = None
+    until: datetime | None = None
+
+    @model_validator(mode="after")
+    def _someone(self):
+        if not self.ids and self.sender is None and self.site_user is None:
+            raise ValueError("ids, sender ou site_user requis")
+        return self
+
+
+def _timestamp(value: datetime) -> float:
+    """Une heure sans fuseau est en UTC, comme toutes les heures de l'API."""
+    return (value if value.tzinfo else value.replace(tzinfo=UTC)).timestamp()
 
 
 class KickIn(BaseModel):
@@ -385,6 +421,116 @@ def create_app(gateway: Gateway) -> FastAPI:
             return
         await run_session(web, session, websocket.receive)
 
+    # ------------------------------------------------------------------ enregistrements (D1 à D8)
+
+    recorder = gateway.recorder
+    recording = settings.recording
+
+    def require_recording_client(request: Request) -> None:
+        client = request.state.client
+        if client not in recording.clients:
+            raise HTTPException(
+                status_code=403, detail=f"le client {client} ne peut pas lire les enregistrements"
+            )
+
+    def recorded_link(srs_port: int) -> bool:
+        """Le serveur existe (sinon 404) ; vrai s'il est enregistré."""
+        if srs_port not in gateway.links:
+            raise HTTPException(status_code=404, detail=f"srs_port inconnu : {srs_port}")
+        return recorder is not None and recorder.enabled(srs_port)
+
+    def period(since: datetime, until: datetime, longest: float) -> tuple[float, float]:
+        t0, t1 = _timestamp(since), _timestamp(until)
+        if t1 <= t0:
+            raise HTTPException(status_code=400, detail="until doit suivre since")
+        if t1 - t0 > longest:
+            raise HTTPException(status_code=400, detail=f"période trop longue (au plus {longest:g} s)")
+        return t0, t1
+
+    def frequencies_hz(frequencies: list[float] | None) -> list[float] | None:
+        if not frequencies:
+            return None
+        if len(frequencies) > limits.max_frequencies or not all(0 < f < 10000 for f in frequencies):
+            raise HTTPException(
+                status_code=400, detail=f"au plus {limits.max_frequencies} fréquences, en MHz"
+            )
+        return [f * 1e6 for f in frequencies]
+
+    @app.put("/recordings/clock", dependencies=[Depends(check_key)])
+    async def recordings_clock(req: ClockIn):
+        """Le bot donne l'heure mission d'un serveur : chaque émission qui commence la garde (D8)."""
+        if not recorded_link(req.srs_port):
+            return {"srs_port": req.srs_port, "recording": False}
+        recorder.mission_clock.report(req.srs_port, req.mission_time_s, req.paused, recorder.clock())
+        return {"srs_port": req.srs_port, "recording": True}
+
+    @app.get("/recordings", dependencies=[Depends(check_key)])
+    async def recordings_list(
+        request: Request,
+        srs_port: int,
+        since: datetime,
+        until: datetime,
+        frequencies: Annotated[list[float] | None, Query()] = None,
+    ):
+        """Les émissions enregistrées d'un serveur sur une période (docs/API.md, enregistrement)."""
+        require_recording_client(request)
+        if not recorded_link(srs_port):
+            return {"srs_port": srs_port, "recording": False, "transmissions": []}
+        t0, t1 = period(since, until, recording.max_list_s)
+        found = await asyncio.to_thread(recorder.list, srs_port, t0, t1, frequencies_hz(frequencies))
+        return {"srs_port": srs_port, "recording": True, "transmissions": found}
+
+    @app.get("/recordings/mix", dependencies=[Depends(check_key)])
+    async def recordings_mix(
+        request: Request,
+        srs_port: int,
+        since: datetime,
+        until: datetime,
+        frequencies: Annotated[list[float] | None, Query()] = None,
+    ):
+        """Une piste Ogg Opus de la période : la seconde n de la piste est l'heure `since` + n."""
+        require_recording_client(request)
+        if not recorded_link(srs_port):
+            raise HTTPException(status_code=404, detail=f"serveur {srs_port} non enregistré")
+        t0, t1 = period(since, until, recording.max_mix_s)
+        try:
+            pages = await asyncio.to_thread(recorder.mix, srs_port, t0, t1, frequencies_hz(frequencies))
+        except MixBusy as e:
+            raise HTTPException(status_code=429, detail=str(e)) from None
+        # Le fichier temporaire se ferme à la fin de la réponse, même si le client part avant de lire
+        return StreamingResponse(pages, media_type="audio/ogg", background=BackgroundTask(pages.close))
+
+    @app.get("/recordings/{transmission_id}/audio", dependencies=[Depends(check_key)])
+    async def recordings_audio(request: Request, transmission_id: int):
+        """Une émission en Ogg Opus, ses trames telles que reçues."""
+        require_recording_client(request)
+        try:
+            pages = None if recorder is None else await asyncio.to_thread(recorder.audio, transmission_id)
+        except (OSError, ValueError) as e:  # index sans fichier, fichier abîmé
+            log.error("Émission %d illisible : %s", transmission_id, e)
+            raise HTTPException(status_code=500, detail="enregistrement illisible") from None
+        if pages is None:
+            raise HTTPException(status_code=404, detail=f"émission inconnue : {transmission_id}")
+        return StreamingResponse(pages, media_type="audio/ogg")
+
+    @app.post("/recordings/delete", dependencies=[Depends(check_key)])
+    async def recordings_delete(request: Request, req: DeleteIn):
+        """Efface sur demande la voix d'une personne, ou des émissions désignées (D3)."""
+        require_recording_client(request)
+        if recorder is None:
+            return {"deleted": 0}
+        n = await asyncio.to_thread(
+            recorder.delete,
+            ids=req.ids,
+            sender=req.sender,
+            site_user=req.site_user,
+            srs_port=req.srs_port,
+            since=None if req.since is None else _timestamp(req.since),
+            until=None if req.until is None else _timestamp(req.until),
+        )
+        log.info("Effacement d'enregistrements demandé par %s : %d émission(s)", request.state.client, n)
+        return {"deleted": n}
+
     @app.get("/transponders", dependencies=[Depends(check_key)])
     async def transponders(srs_port: int):
         """Les transpondeurs allumés des pilotes d'un serveur SRS, un par avion (docs/API.md)."""
@@ -420,6 +566,13 @@ def create_app(gateway: Gateway) -> FastAPI:
                     "active": [t.as_dict() for t in rx.active()],
                     "history": [t.as_dict() for t in reversed(rx.history)],
                     "stats": dataclasses.asdict(rx.stats),
+                    "recording": None
+                    if rx.recorder is None
+                    else {
+                        "active": rx.recorder.active(port),
+                        "pending": rx.recorder.pending,
+                        **dataclasses.asdict(rx.recorder.stats[port]),
+                    },
                 }
             )
         return {"servers": servers}

@@ -42,6 +42,8 @@ connections = 3
 
 # Un bloc par serveur SRS. Les requêtes désignent le serveur par srs_port.
 # receive = false : pas de connexion d'écoute sur ce serveur (défaut : true).
+# record = true : enregistrer les voix de ce serveur (défaut : false, voir [recording]). Seulement sur un
+# serveur dont les joueurs sont prévenus (message du jour, connexion SRS, page de la doc VMCT).
 [[servers]]
 srs_port = 5002
 host = "srs.veaf.org"
@@ -67,12 +69,24 @@ srs_port = 5502
 host = "srs.veaf.org"
 
 # Réception : une connexion d'écoute (drapeau SRS Gateway) par serveur, qui reçoit toutes les transmissions.
-# Aucun audio n'est gardé : seulement les transmissions en cours et les dernières (métadonnées), en mémoire.
+# Sans `record = true`, aucun audio n'est gardé : seulement les transmissions en cours et les dernières
+# (métadonnées), en mémoire.
 [reception]
 name = "VEAF Écoute"          # nom dans la liste des clients SRS (spectateur, radios coupées)
 close_after_ms = 300          # silence qui ferme une transmission
 history = 50                  # transmissions gardées par serveur, pour GET /activity
 subscriber_queue = 50         # paquets en file par abonné (2 s de voix) ; au-delà, les plus vieux partent
+
+# Enregistrement des voix, seulement sur les serveurs `record = true` (aucun par défaut) : chaque émission,
+# son Opus tel que reçu et une ligne d'index. Lu et effacé par les routes /recordings (docs/API.md).
+[recording]
+dir = "/data/recordings"      # index.sqlite3 et un dossier par serveur et par jour
+retention_days = 30           # puis effacées par un balayage horaire
+# clients = ["site"]          # défaut ; clients de l'API qui lisent et effacent les enregistrements
+max_transmission_s = 300      # au-delà, la suite d'une émission n'est pas gardée (micro bloqué)
+max_mix_s = 21600             # 6 h : durée maximale d'un mixage
+max_list_s = 86400            # 24 h : durée maximale d'une période listée
+min_free_mb = 1024            # en dessous, plus rien n'est écrit (journal en erreur)
 
 # Client web : un membre du site écoute et parle depuis son navigateur (docs/API.md, « client web »).
 # Le site demande un ticket (POST /web/tickets) avec sa clé ; le navigateur ouvre /web/ws par le nginx
