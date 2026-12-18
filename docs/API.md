@@ -641,7 +641,8 @@ PUT /recordings/clock
 
 - Chaque émission qui commence prend l'heure mission du dernier relevé, avancée du temps réel écoulé, sauf en pause (l'horloge mission s'arrête, l'horloge réelle non).
 - Sans relevé depuis 5 min, ou sans relevé du tout, `mission_time_s` vaut `null` : la relecture se cale alors sur l'heure réelle.
-- Un relevé toutes les 30 s et à chaque pause ou reprise suffit. Ce relevé n'est pas encore envoyé par le plugin `srsgateway` du bot.
+- Un relevé toutes les 30 s et à chaque pause ou reprise suffit.
+- Le plugin `srsgateway` du bot l'envoie depuis le 2026-12-18 (VEAF/DCSServerBot#35) : toutes les minutes, au démarrage, à la pause et à la reprise d'une mission. L'heure mission est le temps modèle de DCS, en secondes depuis le début de la mission.
 - Réponse : `{"srs_port": 5002, "recording": true}`, ou `false` pour un serveur non enregistré (le relevé est ignoré) ; `srs_port` inconnu : 404.
 - Toute clé déclarée peut l'envoyer.
 
