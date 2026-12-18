@@ -563,6 +563,9 @@ class WebSession:
         except NotConnected:
             self.stats.up_dropped += 1
             return
+        self.receiver.record_outgoing(
+            packet, self.callsign, self.coalition, self.ticket.user, time.monotonic(), time.time()
+        )
         tx.frames += 1
         self.stats.up_packets += 1
 

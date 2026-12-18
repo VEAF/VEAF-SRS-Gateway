@@ -12,6 +12,7 @@ import numpy as np
 
 from .config import Settings
 from .receiver import ServerReceiver
+from .recording import Recorder
 from .srs_client import SrsConnection, Timing
 from .transmitter import ServerTransmitter
 from .web import WebHub
@@ -67,6 +68,21 @@ class Gateway:
         self.settings = settings
         self.tts = tts
         self.links: dict[int, ServerLink] = {}
+        recorded = [s.srs_port for s in settings.servers if s.record]
+        rec = settings.recording
+        # Aucun serveur `record = true` : pas d'enregistreur, rien n'est écrit (D1)
+        self.recorder: Recorder | None = (
+            Recorder(
+                rec.dir,
+                recorded,
+                opus_lib,
+                retention_days=rec.retention_days,
+                max_transmission_s=rec.max_transmission_s,
+                min_free_mb=rec.min_free_mb,
+            )
+            if recorded
+            else None
+        )
         for s in settings.servers:
             channels = {
                 ch.id: [
@@ -90,6 +106,7 @@ class Gateway:
                     history_size=rx.history,
                     queue_size=rx.subscriber_queue,
                     timing=timing,
+                    recorder=self.recorder if s.record else None,
                 )
             self.links[s.srs_port] = link
         self.web = WebHub(
@@ -99,6 +116,8 @@ class Gateway:
         )
 
     async def start(self) -> None:
+        if self.recorder is not None:
+            await asyncio.to_thread(self.recorder.start)
         for link in self.links.values():
             for conn in link.connections:
                 conn.start()
@@ -117,4 +136,6 @@ class Gateway:
         await asyncio.gather(*(link.transmitter.close() for link in self.links.values()))
         await asyncio.gather(*(c.close() for link in self.links.values() for c in link.connections))
         await asyncio.gather(*(link.receiver.close() for link in self.links.values() if link.receiver))
+        if self.recorder is not None:
+            await asyncio.to_thread(self.recorder.close)  # écrit les émissions en cours
         self.tts.close()

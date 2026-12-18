@@ -34,6 +34,7 @@ class ServerConfig:
     srs_port: int
     host: str
     receive: bool = True  # connexion de réception (mode Gateway) sur ce serveur
+    record: bool = False  # enregistrer les voix de ce serveur (VMCT FEAT-RADIO-RECORDING-REPLAY, D1)
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,19 @@ class ReceptionConfig:
     close_after_s: float = 0.3  # silence qui ferme une transmission
     history: int = 50  # transmissions gardées par serveur (métadonnées seulement, jamais l'audio)
     subscriber_queue: int = 50  # paquets en file par abonné (2 s de voix) ; au-delà, les plus vieux partent
+
+
+@dataclass(frozen=True)
+class RecordingConfig:
+    """Section [recording] : où et combien de temps garder les voix des serveurs `record = true`."""
+
+    dir: Path = Path("recordings")
+    retention_days: int = 30  # puis effacées (D3)
+    clients: tuple[str, ...] = ("site",)  # clients de l'API qui lisent ou effacent les enregistrements
+    max_transmission_s: float = 300.0  # au-delà, la suite d'une émission n'est plus gardée (micro bloqué)
+    max_mix_s: float = 6 * 3600.0  # durée maximale d'un mixage (`GET /recordings/mix`)
+    max_list_s: float = 24 * 3600.0  # durée maximale d'une période listée
+    min_free_mb: int = 1024  # en dessous, plus rien n'est écrit
 
 
 @dataclass(frozen=True)
@@ -113,6 +127,7 @@ class Settings:
     limits: Limits = field(default_factory=Limits)
     reception: ReceptionConfig = field(default_factory=ReceptionConfig)
     web: WebConfig = field(default_factory=WebConfig)
+    recording: RecordingConfig = field(default_factory=RecordingConfig)
     speech: RadioSpeech = field(default_factory=RadioSpeech.create)
     log_level: str = "INFO"
     warnings: tuple[str, ...] = ()  # à journaliser au démarrage, une fois la journalisation en place
@@ -258,6 +273,39 @@ def _reception(raw) -> ReceptionConfig:
     )
 
 
+MAX_RETENTION_DAYS = 365
+
+
+def _recording(raw, client_names: set[str], base: Path, used: bool) -> RecordingConfig:
+    if not isinstance(raw, dict):
+        raise ConfigError("[recording] doit être une section")
+    d = RecordingConfig()
+    directory = raw.get("dir", str(d.dir))
+    if not isinstance(directory, str) or not directory.strip():
+        raise ConfigError("recording.dir doit être un chemin")
+    path = Path(directory)
+    retention = _positive_int(raw.get("retention_days", d.retention_days), "recording.retention_days")
+    if retention > MAX_RETENTION_DAYS:
+        raise ConfigError(f"recording.retention_days : {MAX_RETENTION_DAYS} au plus")
+    clients = raw.get("clients", list(d.clients))
+    if not isinstance(clients, list) or not all(isinstance(c, str) for c in clients):
+        raise ConfigError("recording.clients doit être une liste de noms de clients")
+    unknown = sorted(set(clients) - client_names)
+    if used and unknown and clients != list(d.clients):
+        raise ConfigError(f"recording.clients : client(s) inconnu(s) : {', '.join(unknown)}")
+    return RecordingConfig(
+        dir=path if path.is_absolute() else base / path,
+        retention_days=retention,
+        clients=tuple(c for c in clients if c in client_names),
+        max_transmission_s=_positive_number(
+            raw.get("max_transmission_s", d.max_transmission_s), "recording.max_transmission_s"
+        ),
+        max_mix_s=_positive_number(raw.get("max_mix_s", d.max_mix_s), "recording.max_mix_s"),
+        max_list_s=_positive_number(raw.get("max_list_s", d.max_list_s), "recording.max_list_s"),
+        min_free_mb=_non_negative_int(raw.get("min_free_mb", d.min_free_mb), "recording.min_free_mb"),
+    )
+
+
 def _web(raw, client_names: set[str], max_name_chars: int) -> WebConfig:
     if not isinstance(raw, dict):
         raise ConfigError("[web] doit être une section")
@@ -326,7 +374,12 @@ def load_settings(path: Path | None = None) -> Settings:
         receive = s.get("receive", True)
         if not isinstance(receive, bool):
             raise ConfigError(f"servers : receive doit valoir true ou false (port {port})")
-        servers.append(ServerConfig(srs_port=port, host=host, receive=receive))
+        record = s.get("record", False)
+        if not isinstance(record, bool):
+            raise ConfigError(f"servers : record doit valoir true ou false (port {port})")
+        if record and not receive:
+            raise ConfigError(f"servers : record = true demande la réception (receive = true, port {port})")
+        servers.append(ServerConfig(srs_port=port, host=host, receive=receive, record=record))
     if not servers:
         raise ConfigError("aucun serveur SRS dans [[servers]]")
     if len({s.srs_port for s in servers}) != len(servers):
@@ -385,6 +438,9 @@ def load_settings(path: Path | None = None) -> Settings:
     clients, warnings = _clients(raw.get("clients"), gateway, base)
     reception = _reception(raw.get("reception", {}))
     web = _web(raw.get("web", {}), {c.name for c in clients}, limits.max_name_chars)
+    recording = _recording(
+        raw.get("recording", {}), {c.name for c in clients}, base, any(s.record for s in servers)
+    )
     return Settings(
         clients=clients,
         warnings=warnings,
@@ -403,6 +459,7 @@ def load_settings(path: Path | None = None) -> Settings:
         limits=limits,
         reception=reception,
         web=web,
+        recording=recording,
         speech=_speech(raw.get("speech", {})),
         log_level=str(gateway.get("log_level", "INFO")).upper(),
     )
