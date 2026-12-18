@@ -1,0 +1,182 @@
+"""Routes de l'enregistrement (`/recordings`) : interrupteur par serveur, droits, liste, audio, mixage,
+effacement, heure mission."""
+
+import time
+from datetime import UTC, datetime
+
+import httpx
+import pytest
+from conftest import FAST, tone
+from test_api import KEY, SITE_KEY, FakeTts
+from test_receiver import F124, F251, PILOT, WINGMAN
+from test_recording import parse_pages
+
+from srs_gateway.api import create_app
+from srs_gateway.config import ApiClient, RecordingConfig, ServerConfig, Settings
+from srs_gateway.gateway import Gateway
+from srs_gateway.opus import encode_pcm
+from srs_gateway.recording import KIND_SRS
+
+BOT = {"X-API-Key": KEY}
+SITE = {"X-API-Key": SITE_KEY}
+# Des émissions d'il y a dix minutes : plus vieilles que 30 jours, le balayage les effacerait aussitôt.
+T0 = float(int(time.time()) // 60 * 60 - 600 + 20)  # 20 s après le début d'une minute
+
+
+def iso(t: float) -> str:
+    return datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+SINCE, UNTIL = iso(T0 - 20), iso(T0 + 40)
+
+
+@pytest.fixture
+async def setup(fake_srs, opus_lib, tmp_path):
+    """Deux serveurs : celui du faux SRS enregistré, 5999 non."""
+    settings = Settings(
+        clients=(ApiClient("bot", KEY), ApiClient("site", SITE_KEY)),
+        servers=[ServerConfig(fake_srs.port, fake_srs.host, record=True), ServerConfig(5999, "127.0.0.1")],
+        recording=RecordingConfig(dir=tmp_path / "rec", min_free_mb=0, max_list_s=3600, max_mix_s=600),
+    )
+    gateway = Gateway(settings, FakeTts(), opus_lib, timing=FAST, settle_s=0.01)
+    app = create_app(gateway)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gw") as client,
+    ):
+        yield client, gateway, fake_srs.port
+
+
+def speak(gateway: Gateway, port: int, frames, start: float, freq=F251, origin=PILOT, sender="Zip"):
+    rec = gateway.recorder
+    for k, opus in enumerate(frames):
+        t = start + k * 0.04
+        rec.feed(port, origin, freq, 0, 0, k, opus, sender, 2, KIND_SRS, t, t, 0.3)
+    rec.sweep(port, start + 100, 0.3)
+    assert rec.flush()
+
+
+def test_no_recorder_without_a_recorded_server(opus_lib, tmp_path):
+    settings = Settings(
+        clients=(ApiClient("bot", KEY),),
+        servers=[ServerConfig(5002, "127.0.0.1")],
+        recording=RecordingConfig(dir=tmp_path / "rec"),
+    )
+    gateway = Gateway(settings, FakeTts(), opus_lib)
+    assert gateway.recorder is None
+    assert gateway.links[5002].receiver.recorder is None
+    assert not (tmp_path / "rec").exists()
+
+
+async def test_only_the_recorded_server_has_a_recorder(setup):
+    client, gateway, port = setup
+    assert gateway.links[port].receiver.recorder is gateway.recorder
+    assert gateway.links[5999].receiver.recorder is None
+    r = await client.get("/activity", headers=BOT)
+    servers = {s["srs_port"]: s for s in r.json()["servers"]}
+    assert servers[port]["recording"]["recorded"] == 0
+    assert servers[5999]["recording"] is None
+
+
+async def test_list_and_audio(setup, opus_lib):
+    client, gateway, port = setup
+    frames = encode_pcm(opus_lib, tone(0.4))
+    speak(gateway, port, frames, T0)
+    speak(gateway, port, [b"\x01"] * 3, T0 + 1, freq=F124, origin=WINGMAN, sender="Mitch")
+    r = await client.get(
+        "/recordings", params={"srs_port": port, "since": SINCE, "until": UNTIL}, headers=SITE
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["recording"] is True
+    assert [t["sender"] for t in body["transmissions"]] == ["Zip", "Mitch"]
+    only = await client.get(
+        "/recordings",
+        params={"srs_port": port, "since": SINCE, "until": UNTIL, "frequencies": [124.0]},
+        headers=SITE,
+    )
+    assert [t["sender"] for t in only.json()["transmissions"]] == ["Mitch"]
+    zip_id = body["transmissions"][0]["id"]
+    a = await client.get(f"/recordings/{zip_id}/audio", headers=SITE)
+    assert a.status_code == 200 and a.headers["content-type"] == "audio/ogg"
+    assert [p for page in parse_pages(a.content)[2:] for p in page[2]] == frames
+    assert (await client.get("/recordings/999999/audio", headers=SITE)).status_code == 404
+
+
+async def test_unrecorded_and_unknown_servers(setup):
+    client, _, port = setup
+    r = await client.get(
+        "/recordings", params={"srs_port": 5999, "since": SINCE, "until": UNTIL}, headers=SITE
+    )
+    assert r.json() == {"srs_port": 5999, "recording": False, "transmissions": []}
+    r = await client.get(
+        "/recordings", params={"srs_port": 1234, "since": SINCE, "until": UNTIL}, headers=SITE
+    )
+    assert r.status_code == 404
+    r = await client.get(
+        "/recordings/mix", params={"srs_port": 5999, "since": SINCE, "until": UNTIL}, headers=SITE
+    )
+    assert r.status_code == 404
+
+
+async def test_only_listed_clients_read_recordings(setup):
+    client, _, port = setup
+    params = {"srs_port": port, "since": SINCE, "until": UNTIL}
+    assert (await client.get("/recordings", params=params)).status_code == 401
+    assert (await client.get("/recordings", params=params, headers=BOT)).status_code == 403
+    assert (await client.get("/recordings/1/audio", headers=BOT)).status_code == 403
+    assert (await client.get("/recordings/mix", params=params, headers=BOT)).status_code == 403
+    r = await client.post("/recordings/delete", json={"sender": "Zip"}, headers=BOT)
+    assert r.status_code == 403
+
+
+@pytest.mark.parametrize(
+    "since, until",
+    [
+        (UNTIL, SINCE),  # à l'envers
+        (SINCE, iso(T0 + 7200)),  # plus long que max_list_s
+    ],
+)
+async def test_bad_periods(setup, since, until):
+    client, _, port = setup
+    r = await client.get(
+        "/recordings", params={"srs_port": port, "since": since, "until": until}, headers=SITE
+    )
+    assert r.status_code == 400
+
+
+async def test_mix(setup, opus_lib):
+    client, gateway, port = setup
+    speak(gateway, port, encode_pcm(opus_lib, tone(0.4)), T0)
+    params = {"srs_port": port, "since": iso(T0 - 1), "until": iso(T0 + 9)}
+    r = await client.get("/recordings/mix", params=params, headers=SITE)
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/ogg"
+    packets = [p for page in parse_pages(r.content)[2:] for p in page[2]]
+    assert len(packets) == 250  # 10 s
+    long = {**params, "until": iso(T0 + 3599)}
+    assert (await client.get("/recordings/mix", params=long, headers=SITE)).status_code == 400
+
+
+async def test_delete(setup):
+    client, gateway, port = setup
+    speak(gateway, port, [b"\x01"] * 3, T0)
+    speak(gateway, port, [b"\x01"] * 3, T0 + 1, freq=F124, origin=WINGMAN, sender="Mitch")
+    assert (await client.post("/recordings/delete", json={}, headers=SITE)).status_code == 400
+    r = await client.post("/recordings/delete", json={"sender": "ZIP", "srs_port": port}, headers=SITE)
+    assert r.json() == {"deleted": 1}
+    r = await client.get(
+        "/recordings", params={"srs_port": port, "since": SINCE, "until": UNTIL}, headers=SITE
+    )
+    assert [t["sender"] for t in r.json()["transmissions"]] == ["Mitch"]
+
+
+async def test_mission_clock(setup):
+    client, gateway, port = setup
+    r = await client.put("/recordings/clock", json={"srs_port": port, "mission_time_s": 3600}, headers=BOT)
+    assert r.json() == {"srs_port": port, "recording": True}
+    now = gateway.recorder.clock()
+    assert gateway.recorder.mission_clock.at(port, now) == pytest.approx(3600, abs=1)
+    r = await client.put("/recordings/clock", json={"srs_port": 5999, "mission_time_s": 1}, headers=BOT)
+    assert r.json() == {"srs_port": 5999, "recording": False}
+    r = await client.put("/recordings/clock", json={"srs_port": port, "mission_time_s": -1}, headers=BOT)
+    assert r.status_code == 400

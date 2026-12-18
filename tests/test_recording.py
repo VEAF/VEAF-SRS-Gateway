@@ -401,6 +401,8 @@ def test_a_copied_web_guid_does_not_escape_recording(recorder):
                        100, T0)  # fmt: skip
     forged = VoicePacket(b"\x02", (F124,), (0,), (0,), UNIT_ID, 9000, 0, web, web)
     rx.ingest(forged.encode(), 100, T0)
+    same_number = VoicePacket(b"\x03", (F124,), (0,), (0,), UNIT_ID, 1, 0, web, web)  # autre audio
+    rx.ingest(same_number.encode(), 100.04, T0 + 0.04)
     rx.sweep(200)
     assert recorder.flush()
     assert sorted(t["frequency_mhz"] for t in recorder.list(5002, T0 - 1, T0 + 10)) == [124.0, 251.0]
