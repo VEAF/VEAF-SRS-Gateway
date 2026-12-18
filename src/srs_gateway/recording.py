@@ -22,6 +22,7 @@ import queue
 import shutil
 import sqlite3
 import struct
+import tempfile
 import threading
 import time
 from collections.abc import Iterable, Iterator
@@ -178,6 +179,12 @@ class MissionClock:
         if elapsed < -1 or elapsed > CLOCK_STALE_S:
             return None
         return round(mission if paused else mission + max(0.0, elapsed), 3)
+
+
+def _chunks(f, size: int = 64 * 1024) -> Iterator[bytes]:
+    with f:
+        while chunk := f.read(size):
+            yield chunk
 
 
 def read_rec(path: Path) -> list[tuple[int, bytes]]:
@@ -590,19 +597,25 @@ class Recorder:
         """
         if self.opus_lib is None:
             raise OpusError("libopus absente")
-        if self._mixing.locked():
+        # Le mixage se calcule en entier ici, dans un fichier temporaire, puis se sert : le verrou ne dépend
+        # pas de la vitesse à laquelle le client lit la réponse.
+        if not self._mixing.acquire(blocking=False):
             raise MixBusy("un mixage est déjà en cours")
-        rows = self._select(srs_port, since, until, frequencies_hz, 100_000)
-        total = max(0, round((until - since) / FRAME_S))
-        return ogg_opus(self._mixed_frames(rows, since, total), pre_skip=0)
+        out = tempfile.SpooledTemporaryFile(max_size=8 * 2**20)  # noqa: SIM115 : fermé par _chunks
+        try:
+            rows = self._select(srs_port, since, until, frequencies_hz, 100_000)
+            total = max(0, round((until - since) / FRAME_S))
+            for page in ogg_opus(self._mixed_frames(rows, since, total), pre_skip=0):
+                out.write(page)
+            out.seek(0)
+        except BaseException:
+            out.close()
+            raise
+        finally:
+            self._mixing.release()
+        return _chunks(out)
 
     def _mixed_frames(self, rows: list[sqlite3.Row], since: float, total: int) -> Iterator[bytes]:
-        # Le verrou se prend ici, au premier morceau envoyé : un générateur jamais lu ne le garde pas.
-        # Deux demandes passées ensemble au contrôle de `mix` se suivent au lieu de se gêner.
-        with self._mixing:
-            yield from self._mixed_frames_locked(rows, since, total)
-
-    def _mixed_frames_locked(self, rows: list[sqlite3.Row], since: float, total: int) -> Iterator[bytes]:
         lib = self.opus_lib
         silence = self._silence()
         enc = Encoder(lib)

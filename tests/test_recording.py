@@ -333,13 +333,15 @@ async def test_mix_places_each_transmission_at_its_time(recorder, opus_lib):
 def test_only_one_mix_at_a_time(recorder):
     from srs_gateway.recording import MixBusy
 
-    first = recorder.mix(5002, T0, T0 + 10)
-    for _ in range(3):  # OpusHead, OpusTags, puis une page de son : le mixage tourne
-        next(first)
-    with pytest.raises(MixBusy):
-        recorder.mix(5002, T0, T0 + 10)
-    b"".join(first)  # fini : le verrou est rendu
-    assert b"".join(recorder.mix(5002, T0, T0 + 1))
+    recorder._mixing.acquire()  # un mixage en cours
+    try:
+        with pytest.raises(MixBusy):
+            recorder.mix(5002, T0, T0 + 10)
+    finally:
+        recorder._mixing.release()
+    pending = recorder.mix(5002, T0, T0 + 1)  # calculé : le verrou est rendu avant la lecture
+    assert not recorder._mixing.locked()
+    assert b"".join(pending)
 
 
 def test_mix_silence_costs_little(recorder):

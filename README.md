@@ -27,13 +27,18 @@ Licence : GPL-3.0 (voir `LICENSE`).
 - Règle « parler radio » pour les voix françaises : sigles dits comme un mot ou épelés selon l'usage, nombres, fréquences et coordonnées dits selon la phraséologie de la DGAC (« unité », « décimale »).
   Détail, sources et réglages (`[speech]`) : [docs/API.md](docs/API.md), « Parler radio ».
 - Réception : une connexion d'écoute par serveur, marquée `Gateway`, qui reçoit toutes les transmissions.
-  Elle les assemble par émetteur et par fréquence, ignore celles de la passerelle, et ne garde aucun audio : seulement les transmissions en cours et les 50 dernières (métadonnées), en mémoire.
+  Elle les assemble par émetteur et par fréquence et ignore celles de la passerelle.
+  Sans enregistrement, elle ne garde aucun audio : seulement les transmissions en cours et les 50 dernières (métadonnées), en mémoire.
   Les pilotes la voient comme un spectateur de plus, « VEAF Écoute », dans la liste des clients.
   Une interface interne d'abonnement par fréquence prépare le client web.
   Détail : [docs/API.md](docs/API.md), « Ajout du 2026-12-07 (quater) : réception ».
 - Transpondeurs : la connexion d'écoute garde le transpondeur que SRS diffuse pour chaque pilote (codes des modes 1 à 4, IDENT), et `GET /transponders` le sert au bot, un par avion, avec l'identifiant DCS de l'avion.
   La SITAC du site s'en sert pour qu'un contrôleur reconnaisse un contact. Détail : [docs/API.md](docs/API.md), « Ajout du 2026-12-14 : transpondeurs ».
-- API HTTP : `POST /say`, `POST /play`, `GET /health`, `GET /activity`, `GET /transponders`, avec une clé en en-tête `X-API-Key` ; une clé par client (le bot, le site), dont le nom apparaît dans les journaux.
+- Enregistrement, seulement sur les serveurs `record = true` (aucun par défaut) : chaque émission, son Opus tel que reçu et une ligne d'index (fréquence, émetteur, heure réelle et heure mission), gardée 30 jours puis effacée.
+  Le site liste les émissions d'une période, lit l'une d'elles ou le mixage de toute la période en Ogg Opus, et efface sur demande la voix d'une personne.
+  Pour rejouer un vol sur la SITAC (lot FEAT-RADIO-RECORDING-REPLAY de VMCT). Les joueurs sont prévenus par le message du jour, la connexion SRS et une page de la doc VMCT.
+  Détail : [docs/API.md](docs/API.md), « Ajout du 2026-12-18 : enregistrement ».
+- API HTTP : `POST /say`, `POST /play`, `GET /health`, `GET /activity`, `GET /transponders`, `/recordings`, avec une clé en en-tête `X-API-Key` ; une clé par client (le bot, le site), dont le nom apparaît dans les journaux.
 - Client web : un membre du site écoute et parle depuis son navigateur, par un WebSocket relayé par le nginx du site.
   Le site demande un ticket à usage unique (`POST /web/tickets`) ; chaque utilisateur web devient un client virtuel SRS, « WEB <pseudo> », que les pilotes voient et entendent.
   La passerelle relaie l'Opus tel quel dans les deux sens, sans le décoder.
@@ -109,6 +114,12 @@ Chaque connexion est un client SRS de plus sur chaque serveur : 3 connexions et 
 
 La réception ouvre une connexion d'écoute de plus par serveur, sauf si le bloc `[[servers]]` dit `receive = false`.
 La section `[reception]` règle son nom (`name`, « VEAF Écoute »), le silence qui ferme une transmission (`close_after_ms`, 300), la taille de l'historique (`history`, 50 par serveur) et la file de chaque abonné (`subscriber_queue`, 50 paquets).
+
+L'enregistrement se met en marche serveur par serveur, par `record = true` dans son bloc `[[servers]]` (il demande `receive = true`).
+Ne le mettre que sur un serveur dont les joueurs sont prévenus : message du jour, connexion SRS, page de la doc VMCT.
+La section `[recording]` règle le dossier (`dir`, `/data/recordings` dans l'exemple, dans le volume `/data`), la conservation (`retention_days`, 30), les clients qui lisent et effacent (`clients`, `["site"]`), la longueur maximale d'une émission (`max_transmission_s`, 300), d'un mixage (`max_mix_s`, 6 h) et d'une période listée (`max_list_s`, 24 h), et la place libre en dessous de laquelle plus rien n'est écrit (`min_free_mb`, 1024).
+Au démarrage, le journal dit en avertissement quels serveurs sont enregistrés.
+Compter une dizaine de Mo par soirée et par serveur enregistré (`docs/API.md`, « Volume et charge »).
 
 La section `[web]` règle le client web : clients qui demandent des tickets (`ticket_clients`, `["site"]`), préfixe de l'indicatif (`"WEB "`), nombre de sessions (`max_sessions`, 20 ; `max_sessions_per_server`, 10), durée maximale d'une émission (`max_tx_s`, 60), nombre de fréquences d'une même émission (`max_tx_frequencies`, 4) et fréquences de garde réservées aux admins.
 
