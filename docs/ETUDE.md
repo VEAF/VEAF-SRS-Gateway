@@ -679,6 +679,7 @@ Faite avant la STT, parce que le client web (étape c) en a besoin.
    Les paquets des connexions de la passerelle sont ignorés ; l'intercom aussi.
    Le nom et la coalition viennent de l'annuaire du serveur, que la connexion d'écoute suit (`SYNC`, `UPDATE`, `RADIO_UPDATE`, `CLIENT_DISCONNECT`).
 4. **Aucun audio gardé** (§8.3) : les transmissions en cours et les 50 dernières par serveur, en mémoire, métadonnées seulement.
+   Depuis le 2026-12-18, un serveur `record = true` enregistre ses émissions (lot FEAT-RADIO-RECORDING-REPLAY de VMCT, `docs/API.md`, « Ajout du 2026-12-18 : enregistrement ») : les règles du §8.3 y sont tranchées (conservation 30 jours, joueurs prévenus).
    Le nom des émetteurs y figure : `GET /activity` les montre, avec leur coalition, à tout client qui a une clé.
 5. **Abonnements** pour l'étape (c) : par serveur et par ensemble de fréquences, Opus brut, file bornée qui jette les plus vieux paquets.
 6. **« Fréquence occupée »** : connue (`busy`), pas encore une règle d'émission ; l'option « attendre que la fréquence se libère » est décrite dans `docs/API.md`.

@@ -315,7 +315,7 @@ Vérifié dans le code SRS 2.4.1.0 et contre un serveur SRS 2.4.1.0 local (test 
 - Elle se ferme après `close_after_ms` sans paquet (300 ms par défaut).
 - Les paquets de la passerelle sont ignorés : GUID d'origine ou d'envoi parmi ceux de ses connexions.
 - L'intercom (conversation interne d'un équipage) et les radios coupées sont ignorés.
-- Aucun audio n'est gardé.
+- Sans enregistrement (`record = true`, voir [« Ajout du 2026-12-18 : enregistrement »](#recording)), aucun audio n'est gardé.
   La passerelle garde seulement les transmissions en cours et les `history` dernières (50 par défaut) par serveur, en mémoire : début, fin, durée, fréquence, modulation, chiffrement, nom de l'émetteur, coalition, nombre de paquets.
   Un redémarrage efface tout.
 

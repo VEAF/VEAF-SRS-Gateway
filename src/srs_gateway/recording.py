@@ -450,7 +450,9 @@ class Recorder:
 
     # ------------------------------------------------------------------ effacement
 
-    def _remove(self, db: sqlite3.Connection, rows: list[sqlite3.Row]) -> int:
+    def _remove(self, db: sqlite3.Connection, rows: list[sqlite3.Row], prune_dirs: bool = False) -> int:
+        """Efface lignes et fichiers. `prune_dirs` retire les dossiers de jour vidés : seulement depuis le fil
+        d'écriture (la purge), qui est le seul à en créer ; ailleurs, ce serait une course avec `_store`."""
         if not rows:
             return 0
         with db:
@@ -459,7 +461,7 @@ class Recorder:
             path = self.directory / r["path"]
             with contextlib.suppress(OSError):
                 path.unlink(missing_ok=True)
-                if not any(path.parent.iterdir()):
+                if prune_dirs and not any(path.parent.iterdir()):
                     path.parent.rmdir()
         return len(rows)
 
@@ -471,7 +473,7 @@ class Recorder:
             limit = self.clock() - self.retention_s
             rows = db.execute("SELECT id, srs_port, path FROM transmissions WHERE started_at < ?", (limit,))
             rows = rows.fetchall()
-            n = self._remove(db, rows)
+            n = self._remove(db, rows, prune_dirs=True)
         finally:
             if own:
                 db.close()
