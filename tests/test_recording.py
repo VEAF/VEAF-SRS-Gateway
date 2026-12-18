@@ -73,12 +73,32 @@ def test_clip_orders_by_packet_number_and_drops_duplicates():
     assert c.ended_at == pytest.approx(T0 + 0.2)
 
 
+def test_clip_keeps_its_timing_when_two_packets_swap():
+    """101, 103, 102, 104… : le paquet doublé reprend sa place, la suite ne glisse pas."""
+    c = Clip(5002, PILOT, F251, 0, 0, "Zip", 2, KIND_SRS, None, None, None, T0, 0, None, first_number=100)
+    order = [100, 101, 103, 102, *range(104, 140)]
+    for k, n in enumerate(order):
+        c.add(n, bytes([n % 256]), T0 + k * 0.04 + (0.12 if n in (110, 111, 112) else 0), 1000)
+    assert [i for i, _ in c.frames] == list(range(40))
+    assert [o for _, o in c.frames] == [bytes([n % 256]) for n in range(100, 140)]
+    assert c.ended_at == pytest.approx(T0 + 1.6)
+
+
 def test_clip_falls_back_on_arrival_time_when_numbers_jump():
     c = Clip(5002, PILOT, F251, 0, 0, "Zip", 2, KIND_SRS, None, None, None, T0, 0, None, first_number=10)
     c.add(10, b"a", T0, 100)
     c.add(5, b"b", T0 + 0.04, 100)  # le client a recommencé sa numérotation
     c.add(10_000, b"c", T0 + 0.4, 100)  # saut absurde
     assert [i for i, _ in c.frames] == [0, 1, 10]
+    c.add(10_001, b"d", T0 + 0.44, 100)  # après le saut, le rang reprend par numéro
+    assert [i for i, _ in c.frames] == [0, 1, 10, 11]
+
+
+def test_truncated_rec_file_is_a_value_error(tmp_path):
+    path = tmp_path / "1.rec"
+    path.write_bytes(MAGIC + struct.pack("<IH", 0, 3) + b"abc" + b"\x00\x00")
+    with pytest.raises(ValueError):
+        read_rec(path)
 
 
 def test_clip_stops_growing_at_max_frames():

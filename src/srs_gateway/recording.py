@@ -15,6 +15,7 @@ Arborescence : `<dir>/index.sqlite3` et `<dir>/<srs_port>/<AAAA-MM-JJ>/<id>.rec`
 
 from __future__ import annotations
 
+import bisect
 import contextlib
 import ctypes
 import logging
@@ -118,25 +119,35 @@ class Clip:
     last_index: int = -1
     truncated: bool = False
     _numbers: set[int] = field(default_factory=set)
+    _indexes: set[int] = field(default_factory=set)
 
     def add(self, number: int, opus: bytes, wall: float, max_frames: int) -> None:
-        """Range une trame. Le rang vient du numéro de paquet (l'écart à l'arrivée ne déforme pas la voix) ;
-        un numéro incohérent se rabat sur l'heure d'arrivée. Un numéro déjà vu (relais) est écarté."""
+        """Range une trame. Le rang vient du numéro de paquet : un paquet en retard ou doublé par le suivant
+        reprend sa place, l'écart à l'arrivée ne déforme pas la voix. Un numéro incohérent (l'émetteur a
+        recommencé sa numérotation, ou un saut de plus de 2 s) se rabat sur l'heure d'arrivée, et les paquets
+        suivants se rangent de nouveau par numéro à partir de là. Un numéro déjà vu (relais) est écarté."""
         if number in self._numbers or not opus or len(opus) > MAX_PACKET:
             return
         self._numbers.add(number)
         if len(self._numbers) > 256:
             self._numbers = set(sorted(self._numbers)[-128:])
         index = number - self.first_number
-        if not 0 < index - self.last_index <= MAX_JUMP:
+        if index < 0 or index > self.last_index + MAX_JUMP:
             index = max(self.last_index + 1, round((wall - self.started_at) / FRAME_S))
+            self.first_number = number - index  # nouvel ancrage : la suite reprend le rang par numéro
         # La borne porte sur le rang, pas seulement le nombre de trames : des paquets espacés ou des sauts de
         # numéro ne font pas grossir l'émission au-delà de `max_transmission_s` (mémoire du mixage).
         if index >= max_frames:
             self.truncated = True
             return
-        self.frames.append((index, opus))
-        self.last_index = index
+        if index > self.last_index:
+            self.frames.append((index, opus))
+            self.last_index = index
+        elif index not in self._indexes:  # en retard : à sa place, si elle est libre
+            bisect.insort(self.frames, (index, opus))
+        else:
+            return
+        self._indexes.add(index)
 
     @property
     def ended_at(self) -> float:
@@ -205,8 +216,12 @@ def read_rec(path: Path) -> list[tuple[int, bytes]]:
         raise ValueError(f"{path} : pas un enregistrement")
     frames, off = [], len(MAGIC)
     while off < len(data):
+        if off + _FRAME.size > len(data):
+            raise ValueError(f"{path} : fichier tronqué")  # arrêt brutal pendant l'écriture
         index, size = _FRAME.unpack_from(data, off)
         off += _FRAME.size
+        if off + size > len(data):
+            raise ValueError(f"{path} : fichier tronqué")
         frames.append((index, data[off : off + size]))
         off += size
     return frames
