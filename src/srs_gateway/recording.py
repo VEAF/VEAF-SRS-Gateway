@@ -549,7 +549,13 @@ class Recorder:
     # ------------------------------------------------------------------ relecture
 
     def _select(
-        self, srs_port: int, since: float, until: float, frequencies_hz: Iterable[float] | None, limit: int
+        self,
+        srs_port: int,
+        since: float,
+        until: float,
+        frequencies_hz: Iterable[float] | None,
+        limit: int,
+        coalitions: Iterable[int] | None = None,
     ) -> list[sqlite3.Row]:
         sql = f"SELECT {_COLUMNS} FROM transmissions WHERE srs_port = ? AND ended_at >= ? AND started_at <= ?"
         args: list = [srs_port, since, until]
@@ -558,6 +564,11 @@ class Recorder:
             # À 500 Hz près, comme SRS (`freq_close_enough`)
             sql += " AND (" + " OR ".join("ABS(frequency_hz - ?) < 500" for _ in freqs) + ")"
             args += freqs
+        sides = sorted(set(coalitions or ()))
+        if sides:
+            # Une émission sans coalition connue n'est d'aucun camp : elle ne sort que sans filtre
+            sql += " AND coalition IN (" + ", ".join("?" for _ in sides) + ")"
+            args += sides
         sql += " ORDER BY started_at, id LIMIT ?"
         args.append(limit)
         with contextlib.closing(self._connect()) as db:
@@ -570,9 +581,10 @@ class Recorder:
         until: float,
         frequencies_hz: Iterable[float] | None = None,
         limit: int = 10_000,
+        coalitions: Iterable[int] | None = None,
     ) -> list[dict]:
         """Les émissions d'un serveur qui touchent la période, dans l'ordre où elles ont commencé."""
-        return [_row_dict(r) for r in self._select(srs_port, since, until, frequencies_hz, limit)]
+        return [_row_dict(r) for r in self._select(srs_port, since, until, frequencies_hz, limit, coalitions)]
 
     def _row(self, transmission_id: int) -> sqlite3.Row | None:
         with contextlib.closing(self._connect()) as db:
@@ -616,9 +628,14 @@ class Recorder:
         return ogg_opus(ordered())
 
     def mix(
-        self, srs_port: int, since: float, until: float, frequencies_hz: Iterable[float] | None = None
+        self,
+        srs_port: int,
+        since: float,
+        until: float,
+        frequencies_hz: Iterable[float] | None = None,
+        coalitions: Iterable[int] | None = None,
     ) -> Chunks:
-        """Toutes les émissions d'une période (ou de quelques fréquences) mêlées en une piste Ogg Opus.
+        """Les émissions d'une période (de quelques fréquences ou camps) mêlées en une piste Ogg Opus.
 
         La piste commence à `since` et dure jusqu'à `until` : la seconde n de la piste est l'heure
         `since + n`. Les émissions sont décodées et additionnées, puis réencodées ; le silence entre elles
@@ -632,7 +649,7 @@ class Recorder:
             raise MixBusy("un mixage est déjà en cours")
         out = tempfile.SpooledTemporaryFile(max_size=8 * 2**20)  # noqa: SIM115 : fermé par Chunks
         try:
-            rows = self._select(srs_port, since, until, frequencies_hz, 100_000)
+            rows = self._select(srs_port, since, until, frequencies_hz, 100_000, coalitions)
             total = max(0, round((until - since) / FRAME_S))
             for page in ogg_opus(self._mixed_frames(rows, since, total), pre_skip=0):
                 out.write(page)
