@@ -456,6 +456,13 @@ def create_app(gateway: Gateway) -> FastAPI:
             )
         return [f * 1e6 for f in frequencies]
 
+    def coalition_set(coalitions: list[int] | None) -> list[int] | None:
+        if not coalitions:
+            return None
+        if not all(c in (0, 1, 2) for c in coalitions):
+            raise HTTPException(status_code=400, detail="coalitions : 0 (neutres), 1 (rouges) ou 2 (bleus)")
+        return sorted(set(coalitions))
+
     @app.put("/recordings/clock", dependencies=[Depends(check_key)])
     async def recordings_clock(req: ClockIn):
         """Le bot donne l'heure mission d'un serveur : chaque émission qui commence la garde (D8)."""
@@ -471,13 +478,16 @@ def create_app(gateway: Gateway) -> FastAPI:
         since: datetime,
         until: datetime,
         frequencies: Annotated[list[float] | None, Query()] = None,
+        coalitions: Annotated[list[int] | None, Query()] = None,
     ):
         """Les émissions enregistrées d'un serveur sur une période (docs/API.md, enregistrement)."""
         require_recording_client(request)
         if not recorded_link(srs_port):
             return {"srs_port": srs_port, "recording": False, "transmissions": []}
         t0, t1 = period(since, until, recording.max_list_s)
-        found = await asyncio.to_thread(recorder.list, srs_port, t0, t1, frequencies_hz(frequencies))
+        found = await asyncio.to_thread(
+            recorder.list, srs_port, t0, t1, frequencies_hz(frequencies), 10_000, coalition_set(coalitions)
+        )
         return {"srs_port": srs_port, "recording": True, "transmissions": found}
 
     @app.get("/recordings/mix", dependencies=[Depends(check_key)])
@@ -487,6 +497,7 @@ def create_app(gateway: Gateway) -> FastAPI:
         since: datetime,
         until: datetime,
         frequencies: Annotated[list[float] | None, Query()] = None,
+        coalitions: Annotated[list[int] | None, Query()] = None,
     ):
         """Une piste Ogg Opus de la période : la seconde n de la piste est l'heure `since` + n."""
         require_recording_client(request)
@@ -494,7 +505,9 @@ def create_app(gateway: Gateway) -> FastAPI:
             raise HTTPException(status_code=404, detail=f"serveur {srs_port} non enregistré")
         t0, t1 = period(since, until, recording.max_mix_s)
         try:
-            pages = await asyncio.to_thread(recorder.mix, srs_port, t0, t1, frequencies_hz(frequencies))
+            pages = await asyncio.to_thread(
+                recorder.mix, srs_port, t0, t1, frequencies_hz(frequencies), coalition_set(coalitions)
+            )
         except MixBusy as e:
             raise HTTPException(status_code=429, detail=str(e)) from None
         # Le fichier temporaire se ferme à la fin de la réponse, même si le client part avant de lire

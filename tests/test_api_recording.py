@@ -47,11 +47,13 @@ async def setup(fake_srs, opus_lib, tmp_path):
         yield client, gateway, fake_srs.port
 
 
-def speak(gateway: Gateway, port: int, frames, start: float, freq=F251, origin=PILOT, sender="Zip"):
+def speak(
+    gateway: Gateway, port: int, frames, start: float, freq=F251, origin=PILOT, sender="Zip", coalition=2
+):
     rec = gateway.recorder
     for k, opus in enumerate(frames):
         t = start + k * 0.04
-        rec.feed(port, origin, freq, 0, 0, k, opus, sender, 2, KIND_SRS, t, t, 0.3)
+        rec.feed(port, origin, freq, 0, 0, k, opus, sender, coalition, KIND_SRS, t, t, 0.3)
     rec.sweep(port, start + 100, 0.3)
     assert rec.flush()
 
@@ -155,6 +157,42 @@ async def test_mix(setup, opus_lib):
     assert len(packets) == 250  # 10 s
     long = {**params, "until": iso(T0 + 3599)}
     assert (await client.get("/recordings/mix", params=long, headers=SITE)).status_code == 400
+
+
+async def test_coalitions_filter(setup, opus_lib):
+    """Une piste par camp pour le Tacview : `coalitions` filtre la liste et le mixage."""
+    client, gateway, port = setup
+    speak(gateway, port, encode_pcm(opus_lib, tone(0.4)), T0)  # bleu
+    speak(
+        gateway,
+        port,
+        encode_pcm(opus_lib, tone(0.4)),
+        T0 + 5,
+        freq=F124,
+        origin=WINGMAN,
+        sender="Ivan",
+        coalition=1,
+    )
+    params = {"srs_port": port, "since": SINCE, "until": UNTIL}
+    r = await client.get("/recordings", params={**params, "coalitions": [1]}, headers=SITE)
+    assert [t["sender"] for t in r.json()["transmissions"]] == ["Ivan"]
+    r = await client.get("/recordings", params={**params, "coalitions": [2, 0]}, headers=SITE)
+    assert [t["sender"] for t in r.json()["transmissions"]] == ["Zip"]
+    window = {"srs_port": port, "since": iso(T0 - 1), "until": iso(T0 + 9)}
+    blue = await client.get("/recordings/mix", params={**window, "coalitions": [2]}, headers=SITE)
+    red = await client.get("/recordings/mix", params={**window, "coalitions": [1]}, headers=SITE)
+    assert blue.status_code == red.status_code == 200
+    blue_packets = [p for page in parse_pages(blue.content)[2:] for p in page[2]]
+    red_packets = [p for page in parse_pages(red.content)[2:] for p in page[2]]
+    assert len(blue_packets) == len(red_packets) == 250
+    # la piste part de T0 - 1 : Zip parle aux trames 25 à 35, Ivan aux trames 150 à 160
+    assert len(set(blue_packets[20:40])) > 1 and len(set(blue_packets[60:])) == 1
+    assert len(set(red_packets[3:140])) == 1 and len(set(red_packets[145:165])) > 1
+    for bad in ([3], [-1]):
+        r = await client.get("/recordings/mix", params={**window, "coalitions": bad}, headers=SITE)
+        assert r.status_code == 400
+        r = await client.get("/recordings", params={**params, "coalitions": bad}, headers=SITE)
+        assert r.status_code == 400
 
 
 async def test_delete(setup):

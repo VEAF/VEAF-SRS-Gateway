@@ -651,7 +651,7 @@ PUT /recordings/clock
 Seuls les clients nommés dans `[recording].clients` (défaut `["site"]`) lisent et effacent ; un autre reçoit 403.
 Les heures sont en ISO 8601 ; sans fuseau, en UTC.
 
-`GET /recordings?srs_port=5002&since=2026-12-18T19:00:00Z&until=2026-12-18T22:30:00Z[&frequencies=251.0&frequencies=124.0]`
+`GET /recordings?srs_port=5002&since=2026-12-18T19:00:00Z&until=2026-12-18T22:30:00Z[&frequencies=251.0&frequencies=124.0][&coalitions=2&coalitions=0]`
 
 ```json
 {"srs_port": 5002, "recording": true, "transmissions": [
@@ -663,13 +663,16 @@ Les heures sont en ISO 8601 ; sans fuseau, en UTC.
 
 - Les émissions qui touchent la période, dans l'ordre où elles ont commencé ; au plus 10 000.
 - `frequencies` (MHz, facultatif, au plus `max_frequencies`) : seulement celles-là, à 500 Hz près.
+- `coalitions` (facultatif, ajouté le 2026-12-19) : seulement les émissions de ces camps, 0 (neutres et spectateurs), 1 (rouges), 2 (bleus) ; une autre valeur : 400.
+  Une émission sans coalition connue ne sort qu'en l'absence de ce filtre.
 - Période à l'envers, ou plus longue que `max_list_s` (24 h) : 400. `srs_port` inconnu : 404.
 - Serveur non enregistré : `{"srs_port": …, "recording": false, "transmissions": []}`.
 
 `GET /recordings/{id}/audio` : l'émission en Ogg Opus (`audio/ogg`), lisible par un navigateur.
 Les trames sont celles reçues ; un paquet perdu devient 40 ms de silence. Émission inconnue : 404 ; fichier absent ou abîmé : 500.
 
-`GET /recordings/mix?srs_port=5002&since=…&until=…[&frequencies=…]` : une piste Ogg Opus de toute la période, émissions décodées, additionnées et réencodées.
+`GET /recordings/mix?srs_port=5002&since=…&until=…[&frequencies=…][&coalitions=…]` : une piste Ogg Opus de toute la période, émissions décodées, additionnées et réencodées.
+`frequencies` et `coalitions` filtrent comme dans la liste. Le site demande ainsi une piste par camp pour le zip du Tacview : `coalitions=2&coalitions=0` pour les bleus, `coalitions=1&coalitions=0` pour les rouges.
 La seconde n de la piste est l'heure `since` + n : c'est la piste à poser sous un Tacview ou une relecture.
 Au plus `max_mix_s` (6 h) ; un seul mixage à la fois (sinon 429), calculé en entier avant d'être servi ; serveur non enregistré : 404.
 Le silence ne coûte presque rien ; la parole coûte un décodage et un encodage : mesuré 13 s de CPU pour 3 h dont 30 min de parole, sur le PC de David (Ryzen 7 7800X3D), sans doute le double sur docker2.
