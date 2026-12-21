@@ -6,7 +6,7 @@ import struct
 import numpy as np
 import pytest
 from conftest import tone
-from test_audio import needs_ffmpeg, peak_hz
+from test_audio import needs_ffmpeg, peak_hz, rms
 from test_receiver import F124, F251, OURS, PILOT, WINGMAN, packet
 
 from srs_gateway.audio import decode_file
@@ -411,6 +411,29 @@ async def test_mix_mp3_is_constant_bitrate_and_places_each_transmission(recorder
     assert abs(peak_hz(second(2.1), SAMPLE_RATE) - 440) < 5
     assert np.abs(second(10)).max() < 300
     assert abs(peak_hz(second(35.1), SAMPLE_RATE) - 880) < 5
+    assert not recorder._mixing.locked()
+
+
+@needs_ffmpeg
+async def test_mix_with_the_radio_effect(recorder, opus_lib):
+    """`effects="radio"` : chaque émission sonne comme dans SRS, à sa place ; sans, la voix brute."""
+    speak(recorder, encode_pcm(opus_lib, tone(1.0, 2000)), T0 + 2)  # de 2 à 3 s, 251 MHz
+    speak(recorder, encode_pcm(opus_lib, tone(1.0, 100)), T0 + 35, origin=WINGMAN, freq=F124)  # 2e fenêtre
+    assert recorder.flush()
+    raw = await decode_file(b"".join(recorder.mix(5002, T0, T0 + 40)), 600)
+    pcm = await decode_file(b"".join(recorder.mix(5002, T0, T0 + 40, effects="radio")), 600)
+    assert abs(len(pcm) / SAMPLE_RATE - 40) < 0.1
+    second = lambda x, s, d=0.8: x[int(s * SAMPLE_RATE) : int((s + d) * SAMPLE_RATE)]  # noqa: E731
+    assert np.abs(second(pcm, 0.5, 1.4)).max() < 300  # silence avant, pas de bruit hors des émissions
+    assert abs(peak_hz(second(pcm, 2.1), SAMPLE_RATE) - 2000) < 5
+    assert not np.array_equal(second(pcm, 2.1), second(raw, 2.1))
+    assert np.abs(second(pcm, 3.0, 0.03)).max() > 3000  # le clic de fin, juste après la dernière trame
+    assert np.abs(second(pcm, 3.1, 31)).max() < 300
+    # 100 Hz : hors de la bande de l'ARC-210, il n'en reste presque rien (la voix brute, elle, le garde)
+    assert rms(second(pcm, 35.1)) < rms(second(raw, 35.1)) / 10
+    assert not recorder._mixing.locked()
+    with pytest.raises(ValueError):
+        recorder.mix(5002, T0, T0 + 10, effects="reverb")
     assert not recorder._mixing.locked()
 
 

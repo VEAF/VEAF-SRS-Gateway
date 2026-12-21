@@ -162,6 +162,8 @@ class _Model:
         `dépassement × (rapport - 1) + rattrapage` dB. Ici, l'enveloppe avance par pas de 2 ms (le
         dépassement le plus fort du pas), puis le gain est interpolé entre les pas.
         """
+        if n == 0:
+            return np.ones(0)
         steps = -(-n // _ENVELOPE_STEP)
         padded = np.zeros(steps * _ENVELOPE_STEP)
         padded[:n] = np.abs(side)
@@ -265,7 +267,9 @@ def radio_effect(pcm: np.ndarray, modulation: int, frequency_hz: float, seed: in
             noise = _pink(rng, n) * _db(noise_db)
         x = x + _fir(noise, _noise_lowpass())
         if mod in _TONED:
-            x += _NATO_TONE_RMS * math.sqrt(2) * np.sin(2 * math.pi * _NATO_TONE_HZ / SAMPLE_RATE * np.arange(n))
+            # presque rien n'en passe le passe-haut à 1 700 Hz de l'ARC-210 : comme dans SRS
+            phase = 2 * math.pi * _NATO_TONE_HZ / SAMPLE_RATE * np.arange(n)
+            x += _NATO_TONE_RMS * math.sqrt(2) * np.sin(phase)
         y = np.clip(model.apply(x), -1.0, 1.0)
     y = _fir(y, _receiver())
     start, end = _click("RADIO_TRANS_START"), _click("RADIO_TRANS_END")
