@@ -37,8 +37,8 @@ Différences voulues : SRS calcule à 48 kHz, la passerelle à 16 kHz. Les filtr
 (formules de NAudio `BiQuadFilter` et de SRS `FirstOrderFilter`), à 16 kHz ; les deux passe-bas proches de
 5,5 kHz sont un peu plus raides près de 8 kHz. Le bruit blanc garde la densité de SRS dans la bande
 0-8 kHz (son écart-type est divisé par √3). Les filtres linéaires sont appliqués par convolution (réponse
-impulsionnelle coupée quand elle s'éteint), et l'enveloppe du compresseur est calculée par pas de 2 ms :
-le résultat sonne pareil, il n'est pas identique à l'échantillon près.
+impulsionnelle coupée quand elle s'éteint, moins de 100 échantillons), et l'enveloppe du compresseur
+avance par pas de 2 ms : le résultat est proche de celui de SRS, pas identique à l'échantillon près.
 """
 
 from __future__ import annotations
@@ -56,7 +56,6 @@ from .protocol import SAMPLE_RATE, Modulation
 EFFECTS = ("none", "radio")  # `effects` des mixages : la voix brute, ou l'effet radio de SRS
 
 _DIR = Path(__file__).with_name("radio_effects")
-_FFT = 1 << 15  # taille des blocs de la convolution (recouvrement-addition)
 _IR_MAX = 8192  # longueur maximale d'une réponse impulsionnelle
 _HF_MAX_HZ = 25e6  # `hfNoiseFrequencyCutoff`
 _INTERCOM_LIKE = frozenset({Modulation.INTERCOM, Modulation.MIDS, Modulation.SATCOM})
@@ -121,16 +120,9 @@ def _impulse(filters: tuple[Filter, ...], gain: float = 1.0) -> np.ndarray:
 
 
 def _fir(x: np.ndarray, h: np.ndarray) -> np.ndarray:
-    """`x` filtré par `h` (convolution par blocs, recouvrement-addition), même longueur que `x`."""
-    n = len(x)
-    out = np.zeros(n + len(h) - 1)
-    step = _FFT - len(h) + 1
-    spectrum = np.fft.rfft(h, _FFT)
-    for start in range(0, n, step):
-        block = x[start : start + step]
-        y = np.fft.irfft(np.fft.rfft(block, _FFT) * spectrum, _FFT)[: len(block) + len(h) - 1]
-        out[start : start + len(y)] += y
-    return out[:n]
+    """`x` filtré par `h`, même longueur que `x`. Convolution directe : les réponses font moins de 100
+    échantillons, elle va plus vite que par FFT."""
+    return np.convolve(x, h)[: len(x)] if len(x) else x.copy()
 
 
 class _Model:
