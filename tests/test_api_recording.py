@@ -195,6 +195,67 @@ async def test_coalitions_filter(setup, opus_lib):
         assert r.status_code == 400
 
 
+async def test_mix_segments(setup, opus_lib):
+    """Le Tacview d'un serveur qui s'est mis en pause : la piste suit l'horloge mission, faite de morceaux de
+    l'heure réelle ; une émission faite pendant la pause est laissée de côté (VEAF/website-2026#347)."""
+    client, gateway, port = setup
+    speak(gateway, port, encode_pcm(opus_lib, tone(0.4)), T0)  # dans le premier morceau
+    speak(gateway, port, encode_pcm(opus_lib, tone(0.4)), T0 + 2.5, freq=F124, origin=WINGMAN, sender="Mitch")
+    speak(gateway, port, encode_pcm(opus_lib, tone(0.4)), T0 + 5, sender="Zip")  # dans le second
+    body = {
+        "srs_port": port,
+        "length_s": 6,
+        "segments": [
+            {"since": iso(T0 - 1), "until": iso(T0 + 1), "at_s": 0},  # Zip à 1 s de la piste
+            {"since": iso(T0 + 4), "until": iso(T0 + 9), "at_s": 3},  # pause de T0 + 1 à T0 + 4 ; Zip à 4 s
+        ],
+    }
+    r = await client.post("/recordings/mix", json=body, headers=SITE)
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/ogg"
+    packets = [p for page in parse_pages(r.content)[2:] for p in page[2]]
+    assert len(packets) == 150  # 6 s
+    silent = packets[-1]
+    # après les 3 trames d'amorce : Zip à la trame 25 (1 s) puis à la trame 100 (4 s) ; Mitch, pendant
+    # la pause, nulle part ; quelques trames de plus après chaque émission, le temps que l'encodeur s'apaise
+    spoken = [k for k, packet in enumerate(packets) if k >= 3 and packet != silent]
+    assert spoken[0] in range(24, 27) and max(k for k in spoken if k < 80) < 45
+    assert not [k for k in spoken if 45 <= k < 98]
+    assert min(k for k in spoken if k >= 80) in range(99, 102)
+    # une émission placée hors de la piste n'est pas décodée
+    decoded = []
+    real_decode = gateway.recorder._decode
+    gateway.recorder._decode = lambda row, at: decoded.append(at) or real_decode(row, at)
+    late = {**body, "segments": [{"since": iso(T0 - 1), "until": iso(T0 + 9), "at_s": -20}]}
+    assert (await client.post("/recordings/mix", json=late, headers=SITE)).status_code == 200
+    assert decoded == []
+    # le bot ne lit pas la radio enregistrée
+    assert (await client.post("/recordings/mix", json=body, headers=BOT)).status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("change", "status"),
+    [
+        ({"length_s": 601}, 400),  # au plus max_mix_s
+        ({"segments": [{"since": iso(T0 + 1), "until": iso(T0), "at_s": 0}]}, 400),
+        # étalés sur plus de max_list_s
+        ({"segments": [{"since": iso(T0), "until": iso(T0 + 1), "at_s": 0},
+                       {"since": iso(T0 + 3600), "until": iso(T0 + 3601), "at_s": 1}]}, 400),
+        ({"segments": []}, 400),
+        ({"srs_port": 5999}, 404),  # serveur non enregistré
+    ],
+)  # fmt: skip
+async def test_bad_mix_segments(setup, change, status):
+    client, _, port = setup
+    body = {
+        "srs_port": port,
+        "length_s": 10,
+        "segments": [{"since": SINCE, "until": UNTIL, "at_s": 0}],
+        **change,
+    }
+    r = await client.post("/recordings/mix", json=body, headers=SITE)
+    assert r.status_code == status, r.text
+
+
 async def test_delete(setup):
     client, gateway, port = setup
     speak(gateway, port, [b"\x01"] * 3, T0)

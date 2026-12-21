@@ -97,6 +97,28 @@ class ClockIn(BaseModel):
     paused: bool = False
 
 
+class SegmentIn(BaseModel):
+    """Un morceau de l'heure réelle d'une piste : les émissions qui commencent entre `since` et
+    `until` se placent à la seconde `at_s` + (leur début - `since`)."""
+
+    model_config = ConfigDict(allow_inf_nan=False, extra="ignore")
+    since: datetime
+    until: datetime
+    at_s: float
+
+
+class MixIn(BaseModel):
+    """Une piste faite de morceaux de l'heure réelle (`POST /recordings/mix`) : le Tacview d'un serveur
+    qui s'est mis en pause, dont l'horloge s'arrête quand l'heure réelle continue."""
+
+    model_config = ConfigDict(allow_inf_nan=False, extra="ignore")
+    srs_port: int = Field(gt=0, lt=65536)
+    length_s: float = Field(gt=0)
+    segments: list[SegmentIn] = Field(min_length=1, max_length=1000)
+    frequencies: list[float] | None = None
+    coalitions: list[int] | None = None
+
+
 class DeleteIn(BaseModel):
     """Effacement sur demande (D3) : des émissions désignées, ou celles d'une personne."""
 
@@ -511,6 +533,36 @@ def create_app(gateway: Gateway) -> FastAPI:
         except MixBusy as e:
             raise HTTPException(status_code=429, detail=str(e)) from None
         # Le fichier temporaire se ferme à la fin de la réponse, même si le client part avant de lire
+        return StreamingResponse(pages, media_type="audio/ogg", background=BackgroundTask(pages.close))
+
+    @app.post("/recordings/mix", dependencies=[Depends(check_key)])
+    async def recordings_mix_segments(request: Request, req: MixIn):
+        """Une piste Ogg Opus de `length_s` secondes, faite de morceaux de l'heure réelle."""
+        require_recording_client(request)
+        if not recorded_link(req.srs_port):
+            raise HTTPException(status_code=404, detail=f"serveur {req.srs_port} non enregistré")
+        if req.length_s > recording.max_mix_s:
+            raise HTTPException(
+                status_code=400, detail=f"piste trop longue (au plus {recording.max_mix_s:g} s)"
+            )
+        segments = [(_timestamp(s.since), _timestamp(s.until), s.at_s) for s in req.segments]
+        if any(until <= since for since, until, _ in segments):
+            raise HTTPException(status_code=400, detail="until doit suivre since, dans chaque segment")
+        if max(u for _, u, _ in segments) - min(s for s, _, _ in segments) > recording.max_list_s:
+            raise HTTPException(
+                status_code=400, detail=f"segments trop étalés (au plus {recording.max_list_s:g} s)"
+            )
+        try:
+            pages = await asyncio.to_thread(
+                recorder.mix_segments,
+                req.srs_port,
+                req.length_s,
+                segments,
+                frequencies_hz(req.frequencies),
+                coalition_set(req.coalitions),
+            )
+        except MixBusy as e:
+            raise HTTPException(status_code=429, detail=str(e)) from None
         return StreamingResponse(pages, media_type="audio/ogg", background=BackgroundTask(pages.close))
 
     @app.get("/recordings/{transmission_id}/audio", dependencies=[Depends(check_key)])
