@@ -710,7 +710,7 @@ Il reprend les réglages par défaut du client SRS (dépôt ciribob/DCS-SimpleRa
 
 Le chiffrement, la tonalité HAVE QUICK, le bruit de cabine et la perte de signal avec la distance ne sont pas rejoués : ils dépendent de celui qui écoute, ou de données que l'enregistrement n'a pas.
 La voix sort plus forte (environ +10 dB) et un peu écrêtée, comme dans SRS. Le souffle est tiré de l'identifiant de l'émission : la même piste redemandée est identique.
-Coût : 7 s de CPU pour 72 min de parole (1 080 émissions de 4 s) sur le PC de David ; 6 h de piste ainsi chargée passent de 37 à 41 s en Ogg et de 20 à 30 s en MP3.
+Coût : 6,5 s de CPU pour 72 min de parole (1 080 émissions de 4 s), sur le PC de David. Une piste de 6 h ainsi chargée passe de 32 à 39 s en Ogg (+20 %) et de 20 à 29 s en MP3 (+45 %) ; sans doute le double sur docker2.
 Le détail et les sources de chaque réglage sont en tête de `src/srs_gateway/radio_effect.py`. Une autre valeur d'`effects` : 400.
 
 `POST /recordings/mix` : la même piste, faite de morceaux de l'heure réelle (ajouté le 2026-12-21, VEAF/website-2026#347).
