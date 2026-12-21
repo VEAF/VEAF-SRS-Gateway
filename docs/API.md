@@ -671,7 +671,7 @@ Les heures sont en ISO 8601 ; sans fuseau, en UTC.
 `GET /recordings/{id}/audio` : l'émission en Ogg Opus (`audio/ogg`), lisible par un navigateur.
 Les trames sont celles reçues ; un paquet perdu devient 40 ms de silence. Émission inconnue : 404 ; fichier absent ou abîmé : 500.
 
-`GET /recordings/mix?srs_port=5002&since=…&until=…[&frequencies=…][&coalitions=…][&format=mp3]` : une piste de toute la période, émissions décodées, additionnées et réencodées.
+`GET /recordings/mix?srs_port=5002&since=…&until=…[&frequencies=…][&coalitions=…][&format=mp3][&effects=radio]` : une piste de toute la période, émissions décodées, additionnées et réencodées.
 `frequencies` et `coalitions` filtrent comme dans la liste. Le site demande ainsi une piste par camp pour le zip du Tacview : `coalitions=2&coalitions=0` pour les bleus, `coalitions=1&coalitions=0` pour les rouges.
 La seconde n de la piste est l'heure `since` + n : c'est la piste à poser sous un Tacview ou une relecture.
 Au plus `max_mix_s` (6 h) ; un seul mixage à la fois (sinon 429), calculé en entier avant d'être servi ; serveur non enregistré : 404.
@@ -690,6 +690,29 @@ L'encodeur (`libmp3lame` du `ffmpeg` de l'image) retarde la voix d'environ 70 ms
 L'encodage MP3 coûte en plus du mixage : mesuré 13 s pour 6 h de silence sur le même PC, contre 2,5 s en Ogg.
 Une autre valeur de `format` : 400 ; ffmpeg absent ou en échec : 500.
 
+`effects` (facultatif, ajouté le 2026-12-21) choisit le son des émissions :
+
+| `effects` | Ce qu'on entend | Pour qui |
+|---|---|---|
+| `none` (par défaut) | la voix brute, telle qu'émise | la SITAC du site, qui la fait écouter au débriefing |
+| `radio` | la voix comme dans le client SRS : filtrée, saturée, avec son souffle et ses clics | les pistes des replays Tacview |
+
+Le client SRS ajoute l'effet chez celui qui écoute ; la passerelle enregistre la voix avant lui, donc sans effet.
+Avec `radio`, le mixage le refait, émission par émission, avant d'additionner : chaque émission a sa modulation et sa fréquence, donc son effet.
+Il reprend les réglages par défaut du client SRS (dépôt ciribob/DCS-SimpleRadioStandalone, commit db2a8b1 du 2026-12-14) :
+
+- le modèle de radio ARC-210, celui que le client donne à tout le monde : passe-haut 1 700 Hz, bosse à 2,8 kHz, passe-bas 5,5 kHz, saturation, compresseur, gain ;
+- le souffle : bruit blanc au-dessus de 25 MHz, bruit rose en dessous ; plus fort quand la fréquence est basse (vers -57 dBFS à 251 MHz, -46 dBFS à 30 MHz, entre les mots) ;
+- en FM, la tonalité OTAN (150 Hz), que le filtre de la radio rend presque inaudible, comme dans SRS ;
+- l'intercom, le MIDS et le SATCOM : le modèle intercom, sans souffle ;
+- le filtre de la radio qui reçoit (270 Hz à 4,5 kHz) ;
+- les clics de début et de fin d'émission (fichiers du client, 26 ms) : le clic de fin suit la dernière trame.
+
+Le chiffrement, la tonalité HAVE QUICK, le bruit de cabine et la perte de signal avec la distance ne sont pas rejoués : ils dépendent de celui qui écoute, ou de données que l'enregistrement n'a pas.
+La voix sort plus forte (environ +10 dB) et un peu écrêtée, comme dans SRS. Le souffle est tiré de l'identifiant de l'émission : la même piste redemandée est identique.
+Coût : 7 s de CPU pour 72 min de parole (1 080 émissions de 4 s) sur le PC de David ; 6 h de piste ainsi chargée passent de 37 à 41 s en Ogg et de 20 à 30 s en MP3.
+Le détail et les sources de chaque réglage sont en tête de `src/srs_gateway/radio_effect.py`. Une autre valeur d'`effects` : 400.
+
 `POST /recordings/mix` : la même piste, faite de morceaux de l'heure réelle (ajouté le 2026-12-21, VEAF/website-2026#347).
 Un serveur vide se met en pause ; le Tacview n'en garde rien, son horloge (l'heure mission) s'arrête quand l'heure réelle continue.
 Le site place la radio d'un Tacview avec des segments, un par plage où la mission tournait :
@@ -702,7 +725,7 @@ Le site place la radio d'un Tacview avec des segments, un par plage où la missi
 
 - La piste dure `length_s` secondes. Un segment prend les émissions qui **commencent** entre `since` et `until`, et place chacune à la seconde `at_s` + (son début − `since`) ; `at_s` peut être négatif (l'émission n'est alors entendue qu'à partir de 0).
 - Une émission d'aucun segment est laissée de côté : celles faites pendant une pause n'y sont pas. Une émission dans deux segments n'est placée qu'une fois, par le premier.
-- `frequencies` et `coalitions` filtrent comme ailleurs ; `format` (`ogg` par défaut, ou `mp3`) choisit le format, comme pour `GET`.
+- `frequencies` et `coalitions` filtrent comme ailleurs ; `format` (`ogg` par défaut, ou `mp3`) choisit le format et `effects` (`none` par défaut, ou `radio`) le son, comme pour `GET`.
 - 1 à 1 000 segments ; `length_s` au plus `max_mix_s` ; du début du premier segment à la fin du dernier, au plus `max_list_s` ; un segment dont `until` ne suit pas `since` : 400. Serveur non enregistré : 404 ; un seul mixage à la fois (429), comme `GET`.
 
 `POST /recordings/delete` : efface sur demande (D3).

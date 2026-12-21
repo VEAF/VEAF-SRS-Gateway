@@ -116,7 +116,7 @@ def _impulse(filters: tuple[Filter, ...], gain: float = 1.0) -> np.ndarray:
         x = y
     tail = np.cumsum((x**2)[::-1])[::-1]
     keep = int(np.searchsorted(-tail, -1e-7 * tail[0]))
-    return x[: max(1, keep)].copy()
+    return x[: max(1, keep)].astype(np.float32)  # en float32 : la convolution va 1,5 fois plus vite
 
 
 def _fir(x: np.ndarray, h: np.ndarray) -> np.ndarray:
@@ -169,7 +169,7 @@ class _Model:
             env[i] = state
         gain_db = np.asarray(env) * (self.ratio - 1) + self.makeup_db
         centers = np.arange(steps) * _ENVELOPE_STEP + _ENVELOPE_STEP / 2
-        return 10 ** (np.interp(np.arange(n), centers, gain_db) / 20)
+        return (10 ** (np.interp(np.arange(n), centers, gain_db) / 20)).astype(np.float32)
 
 
 @lru_cache(maxsize=1)
@@ -215,7 +215,7 @@ def _click(name: str) -> np.ndarray:
     with wave.open(str(_DIR / f"{name}.wav")) as w:
         pcm = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
         rate = w.getframerate()
-    return resample(pcm, rate).astype(np.float64) / 32768
+    return resample(pcm, rate).astype(np.float32) / np.float32(32768)
 
 
 def _pink(rng: np.random.Generator, n: int) -> np.ndarray:
@@ -240,7 +240,7 @@ def radio_effect(pcm: np.ndarray, modulation: int, frequency_hz: float, seed: in
 
     `seed` fixe le bruit : la même émission donne toujours la même piste.
     """
-    x = np.asarray(pcm, dtype=np.float64) / 32768
+    x = np.asarray(pcm, dtype=np.float32) / np.float32(32768)
     n = len(x)
     try:
         mod = Modulation(modulation)
@@ -254,14 +254,14 @@ def radio_effect(pcm: np.ndarray, modulation: int, frequency_hz: float, seed: in
         noise_db = background_noise_db(frequency_hz, model.noise_db)
         if frequency_hz > _HF_MAX_HZ:
             # même densité que le bruit blanc de SRS à 48 kHz, dans la bande 0-8 kHz
-            noise = rng.standard_normal(n) * _db(noise_db) / math.sqrt(3)
+            noise = rng.standard_normal(n, dtype=np.float32) * np.float32(_db(noise_db) / math.sqrt(3))
         else:
-            noise = _pink(rng, n) * _db(noise_db)
+            noise = (_pink(rng, n) * _db(noise_db)).astype(np.float32)
         x = x + _fir(noise, _noise_lowpass())
         if mod in _TONED:
             # presque rien n'en passe le passe-haut à 1 700 Hz de l'ARC-210 : comme dans SRS
             phase = 2 * math.pi * _NATO_TONE_HZ / SAMPLE_RATE * np.arange(n)
-            x += _NATO_TONE_RMS * math.sqrt(2) * np.sin(phase)
+            x += (_NATO_TONE_RMS * math.sqrt(2) * np.sin(phase)).astype(np.float32)
         y = np.clip(model.apply(x), -1.0, 1.0)
     y = _fir(y, _receiver())
     start, end = _click("RADIO_TRANS_START"), _click("RADIO_TRANS_END")
