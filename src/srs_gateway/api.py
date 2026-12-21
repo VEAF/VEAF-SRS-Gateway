@@ -23,6 +23,7 @@ from starlette.datastructures import UploadFile
 
 from .audio import AudioError, decode_file
 from .gateway import Gateway, ServerLink
+from .mp3 import Mp3Error
 from .protocol import Modulation, Position
 from .recording import MixBusy
 from .transmitter import Message, QueueFull
@@ -107,6 +108,10 @@ class SegmentIn(BaseModel):
     at_s: float
 
 
+MixFormat = Literal["ogg", "mp3"]
+MIX_MEDIA_TYPES = {"ogg": "audio/ogg", "mp3": "audio/mpeg"}
+
+
 class MixIn(BaseModel):
     """Une piste faite de morceaux de l'heure réelle (`POST /recordings/mix`) : le Tacview d'un serveur
     qui s'est mis en pause, dont l'horloge s'arrête quand l'heure réelle continue."""
@@ -117,6 +122,7 @@ class MixIn(BaseModel):
     segments: list[SegmentIn] = Field(min_length=1, max_length=1000)
     frequencies: list[float] | None = None
     coalitions: list[int] | None = None
+    format: MixFormat = "ogg"
 
 
 class DeleteIn(BaseModel):
@@ -520,24 +526,31 @@ def create_app(gateway: Gateway) -> FastAPI:
         until: datetime,
         frequencies: Annotated[list[float] | None, Query()] = None,
         coalitions: Annotated[list[int] | None, Query()] = None,
+        format: MixFormat = "ogg",
     ):
-        """Une piste Ogg Opus de la période : la seconde n de la piste est l'heure `since` + n."""
+        """Une piste Ogg Opus, ou MP3 (`format=mp3`), de la période : la seconde n de la piste est l'heure
+        `since` + n."""
         require_recording_client(request)
         if not recorded_link(srs_port):
             raise HTTPException(status_code=404, detail=f"serveur {srs_port} non enregistré")
         t0, t1 = period(since, until, recording.max_mix_s)
         try:
             pages = await asyncio.to_thread(
-                recorder.mix, srs_port, t0, t1, frequencies_hz(frequencies), coalition_set(coalitions)
+                recorder.mix, srs_port, t0, t1, frequencies_hz(frequencies), coalition_set(coalitions), format
             )
         except MixBusy as e:
             raise HTTPException(status_code=429, detail=str(e)) from None
+        except Mp3Error as e:
+            log.error("Mixage MP3 impossible : %s", e)
+            raise HTTPException(status_code=500, detail="encodage MP3 impossible") from None
         # Le fichier temporaire se ferme à la fin de la réponse, même si le client part avant de lire
-        return StreamingResponse(pages, media_type="audio/ogg", background=BackgroundTask(pages.close))
+        return StreamingResponse(
+            pages, media_type=MIX_MEDIA_TYPES[format], background=BackgroundTask(pages.close)
+        )
 
     @app.post("/recordings/mix", dependencies=[Depends(check_key)])
     async def recordings_mix_segments(request: Request, req: MixIn):
-        """Une piste Ogg Opus de `length_s` secondes, faite de morceaux de l'heure réelle."""
+        """Une piste de `length_s` secondes, faite de morceaux de l'heure réelle, en Ogg Opus ou en MP3."""
         require_recording_client(request)
         if not recorded_link(req.srs_port):
             raise HTTPException(status_code=404, detail=f"serveur {req.srs_port} non enregistré")
@@ -560,10 +573,16 @@ def create_app(gateway: Gateway) -> FastAPI:
                 segments,
                 frequencies_hz(req.frequencies),
                 coalition_set(req.coalitions),
+                req.format,
             )
         except MixBusy as e:
             raise HTTPException(status_code=429, detail=str(e)) from None
-        return StreamingResponse(pages, media_type="audio/ogg", background=BackgroundTask(pages.close))
+        except Mp3Error as e:
+            log.error("Mixage MP3 impossible : %s", e)
+            raise HTTPException(status_code=500, detail="encodage MP3 impossible") from None
+        return StreamingResponse(
+            pages, media_type=MIX_MEDIA_TYPES[req.format], background=BackgroundTask(pages.close)
+        )
 
     @app.get("/recordings/{transmission_id}/audio", dependencies=[Depends(check_key)])
     async def recordings_audio(request: Request, transmission_id: int):
