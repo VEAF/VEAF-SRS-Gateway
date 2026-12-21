@@ -643,15 +643,44 @@ class Recorder:
         """
         if self.opus_lib is None:
             raise OpusError("libopus absente")
+        rows = self._select(srs_port, since, until, frequencies_hz, 100_000, coalitions)
+        return self._mix_placed([(row, row["started_at"] - since) for row in rows], until - since)
+
+    def mix_segments(
+        self,
+        srs_port: int,
+        length_s: float,
+        segments: Iterable[tuple[float, float, float]],
+        frequencies_hz: Iterable[float] | None = None,
+        coalitions: Iterable[int] | None = None,
+    ) -> Chunks:
+        """Une piste Ogg Opus de `length_s` secondes faite de morceaux de l'heure réelle.
+
+        Chaque segment `(since, until, at)` prend les émissions qui *commencent* entre `since` et `until`
+        et les place à la seconde `at + (début - since)` de la piste. Une émission d'aucun segment est
+        laissée de côté. Sert au Tacview d'un serveur qui s'est mis en pause : la piste suit l'horloge
+        mission, qui s'arrête pendant les pauses, quand l'heure réelle continue (VEAF/website-2026#347).
+        Une émission qui commence dans deux segments n'est placée qu'une fois, par le premier.
+        """
+        if self.opus_lib is None:
+            raise OpusError("libopus absente")
+        placed: dict[int, tuple[sqlite3.Row, float]] = {}
+        for since, until, at in segments:
+            for row in self._select(srs_port, since, until, frequencies_hz, 100_000, coalitions):
+                if since <= row["started_at"] < until and row["id"] not in placed:
+                    placed[row["id"]] = (row, at + row["started_at"] - since)
+        return self._mix_placed(sorted(placed.values(), key=lambda p: p[1]), length_s)
+
+    def _mix_placed(self, placed: list[tuple[sqlite3.Row, float]], length_s: float) -> Chunks:
+        """La piste de `length_s` secondes où chaque émission commence à la seconde donnée."""
         # Le mixage se calcule en entier ici, dans un fichier temporaire, puis se sert : le verrou ne dépend
         # pas de la vitesse à laquelle le client lit la réponse.
         if not self._mixing.acquire(blocking=False):
             raise MixBusy("un mixage est déjà en cours")
         out = tempfile.SpooledTemporaryFile(max_size=8 * 2**20)  # noqa: SIM115 : fermé par Chunks
         try:
-            rows = self._select(srs_port, since, until, frequencies_hz, 100_000, coalitions)
-            total = max(0, round((until - since) / FRAME_S))
-            for page in ogg_opus(self._mixed_frames(rows, since, total), pre_skip=0):
+            total = max(0, round(length_s / FRAME_S))
+            for page in ogg_opus(self._mixed_frames(placed, total), pre_skip=0):
                 out.write(page)
             out.seek(0)
         except BaseException:
@@ -661,21 +690,21 @@ class Recorder:
             self._mixing.release()
         return Chunks(out)
 
-    def _mixed_frames(self, rows: list[sqlite3.Row], since: float, total: int) -> Iterator[bytes]:
+    def _mixed_frames(self, placed: list[tuple[sqlite3.Row, float]], total: int) -> Iterator[bytes]:
         lib = self.opus_lib
         silence = self._silence()
         enc = Encoder(lib)
         zero = np.zeros(FRAME_SAMPLES, dtype=np.int16)
         try:
             quiet = 0  # trames nulles d'affilée : les premières passent par l'encodeur, qui s'apaise
-            pending = list(rows)
+            pending = list(placed)  # dans l'ordre de leur place dans la piste
             decoded: list[tuple[int, np.ndarray]] = []  # (premier échantillon dans la piste, PCM)
             for start in range(0, total, MIX_WINDOW_FRAMES):
                 count = min(MIX_WINDOW_FRAMES, total - start)
                 w0, w1 = start * FRAME_SAMPLES, (start + count) * FRAME_SAMPLES
-                while pending and round((pending[0]["started_at"] - since) * SAMPLE_RATE) < w1:
-                    row = pending.pop(0)
-                    decoded.append(self._decode(row, since))
+                while pending and round(pending[0][1] * SAMPLE_RATE) < w1:
+                    row, at = pending.pop(0)
+                    decoded.append(self._decode(row, at))
                 decoded = [(f, p) for f, p in decoded if f + len(p) > w0]
                 if not decoded:  # personne ne parle dans la fenêtre : rien à décoder ni à additionner
                     for _ in range(count):
@@ -705,8 +734,9 @@ class Recorder:
         finally:
             enc.close()
 
-    def _decode(self, row: sqlite3.Row, since: float) -> tuple[int, np.ndarray]:
-        first = round((row["started_at"] - since) * SAMPLE_RATE)
+    def _decode(self, row: sqlite3.Row, at: float) -> tuple[int, np.ndarray]:
+        """Une émission décodée, et son premier échantillon dans la piste (elle commence à `at` s)."""
+        first = round(at * SAMPLE_RATE)
         try:
             frames = read_rec(self.directory / row["path"])
         except (OSError, ValueError) as e:

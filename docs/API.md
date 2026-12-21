@@ -677,6 +677,21 @@ La seconde n de la piste est l'heure `since` + n : c'est la piste à poser sous 
 Au plus `max_mix_s` (6 h) ; un seul mixage à la fois (sinon 429), calculé en entier avant d'être servi ; serveur non enregistré : 404.
 Le silence ne coûte presque rien ; la parole coûte un décodage et un encodage : mesuré 13 s de CPU pour 3 h dont 30 min de parole, sur le PC de David (Ryzen 7 7800X3D), sans doute le double sur docker2.
 
+`POST /recordings/mix` : la même piste, faite de morceaux de l'heure réelle (ajouté le 2026-12-21, VEAF/website-2026#347).
+Un serveur vide se met en pause ; le Tacview n'en garde rien, son horloge (l'heure mission) s'arrête quand l'heure réelle continue.
+Le site place la radio d'un Tacview avec des segments, un par plage où la mission tournait :
+
+```json
+{"srs_port": 5002, "length_s": 816.8, "coalitions": [2, 0],
+ "segments": [{"since": "2026-12-20T19:33:55Z", "until": "2026-12-20T19:34:59Z", "at_s": 0},
+              {"since": "2026-12-20T21:25:38Z", "until": "2026-12-20T21:30:48Z", "at_s": -56}]}
+```
+
+- La piste dure `length_s` secondes. Un segment prend les émissions qui **commencent** entre `since` et `until`, et place chacune à la seconde `at_s` + (son début − `since`) ; `at_s` peut être négatif (l'émission n'est alors entendue qu'à partir de 0).
+- Une émission d'aucun segment est laissée de côté : celles faites pendant une pause n'y sont pas. Une émission dans deux segments n'est placée qu'une fois, par le premier.
+- `frequencies` et `coalitions` filtrent comme ailleurs.
+- 1 à 1 000 segments ; `length_s` au plus `max_mix_s` ; du début du premier segment à la fin du dernier, au plus `max_list_s` ; un segment dont `until` ne suit pas `since` : 400. Serveur non enregistré : 404 ; un seul mixage à la fois (429), comme `GET`.
+
 `POST /recordings/delete` : efface sur demande (D3).
 
 ```json
