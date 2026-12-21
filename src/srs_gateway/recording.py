@@ -660,15 +660,20 @@ class Recorder:
         et les place à la seconde `at + (début - since)` de la piste. Une émission d'aucun segment est
         laissée de côté. Sert au Tacview d'un serveur qui s'est mis en pause : la piste suit l'horloge
         mission, qui s'arrête pendant les pauses, quand l'heure réelle continue (VEAF/website-2026#347).
-        Une émission qui commence dans deux segments n'est placée qu'une fois, par le premier.
+        Une émission qui commence dans deux segments n'est placée qu'une fois, par le premier ; une
+        émission qui tombe en dehors de la piste n'est pas décodée.
         """
         if self.opus_lib is None:
             raise OpusError("libopus absente")
         placed: dict[int, tuple[sqlite3.Row, float]] = {}
         for since, until, at in segments:
             for row in self._select(srs_port, since, until, frequencies_hz, 100_000, coalitions):
-                if since <= row["started_at"] < until and row["id"] not in placed:
-                    placed[row["id"]] = (row, at + row["started_at"] - since)
+                if not since <= row["started_at"] < until or row["id"] in placed:
+                    continue
+                place = at + row["started_at"] - since
+                # hors de la piste : rien à décoder
+                if place + (row["ended_at"] - row["started_at"]) > 0 and place < length_s:
+                    placed[row["id"]] = (row, place)
         return self._mix_placed(sorted(placed.values(), key=lambda p: p[1]), length_s)
 
     def _mix_placed(self, placed: list[tuple[sqlite3.Row, float]], length_s: float) -> Chunks:

@@ -221,6 +221,13 @@ async def test_mix_segments(setup, opus_lib):
     assert spoken[0] in range(24, 27) and max(k for k in spoken if k < 80) < 45
     assert not [k for k in spoken if 45 <= k < 98]
     assert min(k for k in spoken if k >= 80) in range(99, 102)
+    # une émission placée hors de la piste n'est pas décodée
+    decoded = []
+    real_decode = gateway.recorder._decode
+    gateway.recorder._decode = lambda row, at: decoded.append(at) or real_decode(row, at)
+    late = {**body, "segments": [{"since": iso(T0 - 1), "until": iso(T0 + 9), "at_s": -20}]}
+    assert (await client.post("/recordings/mix", json=late, headers=SITE)).status_code == 200
+    assert decoded == []
     # le bot ne lit pas la radio enregistrée
     assert (await client.post("/recordings/mix", json=body, headers=BOT)).status_code == 403
 
