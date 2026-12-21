@@ -37,6 +37,7 @@ from .mp3 import encode_mp3
 from .ogg import MAX_PACKET, ogg_opus
 from .opus import Decoder, Encoder, OpusError
 from .protocol import FRAME_MS, FRAME_SAMPLES, SAMPLE_RATE, Modulation
+from .radio_effect import EFFECTS, radio_effect
 
 log = logging.getLogger(__name__)
 
@@ -637,18 +638,21 @@ class Recorder:
         frequencies_hz: Iterable[float] | None = None,
         coalitions: Iterable[int] | None = None,
         fmt: str = "ogg",
+        effects: str = "none",
     ) -> Chunks:
         """Les émissions d'une période (de quelques fréquences ou camps) mêlées en une piste Ogg Opus, ou
         en MP3 à débit constant (`fmt="mp3"`).
 
         La piste commence à `since` et dure jusqu'à `until` : la seconde n de la piste est l'heure
         `since + n`. Les émissions sont décodées et additionnées, puis réencodées ; le silence entre elles
-        ne coûte presque rien (une trame de silence prête, recopiée).
+        ne coûte presque rien (une trame de silence prête, recopiée). `effects="radio"` passe chaque
+        émission par l'effet radio du client SRS avant de l'additionner (`radio_effect.py`).
         """
         if self.opus_lib is None:
             raise OpusError("libopus absente")
         rows = self._select(srs_port, since, until, frequencies_hz, 100_000, coalitions)
-        return self._mix_placed([(row, row["started_at"] - since) for row in rows], until - since, fmt)
+        placed = [(row, row["started_at"] - since) for row in rows]
+        return self._mix_placed(placed, until - since, fmt, effects)
 
     def mix_segments(
         self,
@@ -658,6 +662,7 @@ class Recorder:
         frequencies_hz: Iterable[float] | None = None,
         coalitions: Iterable[int] | None = None,
         fmt: str = "ogg",
+        effects: str = "none",
     ) -> Chunks:
         """Une piste de `length_s` secondes faite de morceaux de l'heure réelle, en Ogg Opus ou en MP3.
 
@@ -679,14 +684,20 @@ class Recorder:
                 # hors de la piste : rien à décoder
                 if place + (row["ended_at"] - row["started_at"]) > 0 and place < length_s:
                     placed[row["id"]] = (row, place)
-        return self._mix_placed(sorted(placed.values(), key=lambda p: p[1]), length_s, fmt)
+        return self._mix_placed(sorted(placed.values(), key=lambda p: p[1]), length_s, fmt, effects)
 
     def _mix_placed(
-        self, placed: list[tuple[sqlite3.Row, float]], length_s: float, fmt: str = "ogg"
+        self,
+        placed: list[tuple[sqlite3.Row, float]],
+        length_s: float,
+        fmt: str = "ogg",
+        effects: str = "none",
     ) -> Chunks:
         """La piste de `length_s` secondes où chaque émission commence à la seconde donnée."""
         if fmt not in MIX_FORMATS:
             raise ValueError(f"format de piste inconnu : {fmt}")
+        if effects not in EFFECTS:
+            raise ValueError(f"effet inconnu : {effects}")
         # Le mixage se calcule en entier ici, dans un fichier temporaire, puis se sert : le verrou ne dépend
         # pas de la vitesse à laquelle le client lit la réponse.
         if not self._mixing.acquire(blocking=False):
@@ -698,7 +709,7 @@ class Recorder:
             out = tempfile.SpooledTemporaryFile(max_size=8 * 2**20)  # noqa: SIM115 : fermé par Chunks
         try:
             total = max(0, round(length_s / FRAME_S))
-            windows = self._mixed_windows(placed, total)
+            windows = self._mixed_windows(placed, total, effects == "radio")
             if fmt == "mp3":
                 encode_mp3(
                     (np.zeros(n * FRAME_SAMPLES, np.int16) if pcm is None else pcm for n, pcm in windows), out
@@ -715,7 +726,7 @@ class Recorder:
         return Chunks(out)
 
     def _mixed_windows(
-        self, placed: list[tuple[sqlite3.Row, float]], total: int
+        self, placed: list[tuple[sqlite3.Row, float]], total: int, radio: bool = False
     ) -> Iterator[tuple[int, np.ndarray | None]]:
         """La piste de `total` trames, par fenêtres de 30 s : `(trames, PCM int16)`, ou `(trames, None)`
         quand personne ne parle dans la fenêtre (rien à décoder ni à additionner)."""
@@ -726,7 +737,12 @@ class Recorder:
             w0, w1 = start * FRAME_SAMPLES, (start + count) * FRAME_SAMPLES
             while pending and round(pending[0][1] * SAMPLE_RATE) < w1:
                 row, at = pending.pop(0)
-                decoded.append(self._decode(row, at))
+                first, pcm = self._decode(row, at)
+                if radio and len(pcm):
+                    # Avant d'additionner : chaque émission a sa modulation et sa fréquence, donc son effet.
+                    # Le bruit est tiré de l'identifiant : la même piste redemandée est identique.
+                    pcm = radio_effect(pcm, row["modulation"], row["frequency_hz"], seed=row["id"])
+                decoded.append((first, pcm))
             decoded = [(f, p) for f, p in decoded if f + len(p) > w0]
             if not decoded:
                 yield count, None

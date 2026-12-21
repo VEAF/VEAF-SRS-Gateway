@@ -110,6 +110,8 @@ class SegmentIn(BaseModel):
 
 MixFormat = Literal["ogg", "mp3"]
 MIX_MEDIA_TYPES = {"ogg": "audio/ogg", "mp3": "audio/mpeg"}
+# `none` : la voix brute, telle qu'émise ; `radio` : l'effet radio du client SRS (`radio_effect.py`)
+MixEffects = Literal["none", "radio"]
 
 
 class MixIn(BaseModel):
@@ -123,6 +125,7 @@ class MixIn(BaseModel):
     frequencies: list[float] | None = None
     coalitions: list[int] | None = None
     format: MixFormat = "ogg"
+    effects: MixEffects = "none"
 
 
 class DeleteIn(BaseModel):
@@ -527,16 +530,24 @@ def create_app(gateway: Gateway) -> FastAPI:
         frequencies: Annotated[list[float] | None, Query()] = None,
         coalitions: Annotated[list[int] | None, Query()] = None,
         format: MixFormat = "ogg",
+        effects: MixEffects = "none",
     ):
         """Une piste Ogg Opus, ou MP3 (`format=mp3`), de la période : la seconde n de la piste est l'heure
-        `since` + n."""
+        `since` + n. `effects=radio` : chaque émission sonne comme dans SRS."""
         require_recording_client(request)
         if not recorded_link(srs_port):
             raise HTTPException(status_code=404, detail=f"serveur {srs_port} non enregistré")
         t0, t1 = period(since, until, recording.max_mix_s)
         try:
             pages = await asyncio.to_thread(
-                recorder.mix, srs_port, t0, t1, frequencies_hz(frequencies), coalition_set(coalitions), format
+                recorder.mix,
+                srs_port,
+                t0,
+                t1,
+                frequencies_hz(frequencies),
+                coalition_set(coalitions),
+                format,
+                effects,
             )
         except MixBusy as e:
             raise HTTPException(status_code=429, detail=str(e)) from None
@@ -574,6 +585,7 @@ def create_app(gateway: Gateway) -> FastAPI:
                 frequencies_hz(req.frequencies),
                 coalition_set(req.coalitions),
                 req.format,
+                req.effects,
             )
         except MixBusy as e:
             raise HTTPException(status_code=429, detail=str(e)) from None

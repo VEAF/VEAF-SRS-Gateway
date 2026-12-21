@@ -36,6 +36,9 @@ srs-gateway = "srs_gateway.__main__:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+srs_gateway = ["radio_effects/*.wav"]  # les clics du client SRS (`radio_effect.py`)
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
