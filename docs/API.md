@@ -671,11 +671,24 @@ Les heures sont en ISO 8601 ; sans fuseau, en UTC.
 `GET /recordings/{id}/audio` : l'émission en Ogg Opus (`audio/ogg`), lisible par un navigateur.
 Les trames sont celles reçues ; un paquet perdu devient 40 ms de silence. Émission inconnue : 404 ; fichier absent ou abîmé : 500.
 
-`GET /recordings/mix?srs_port=5002&since=…&until=…[&frequencies=…][&coalitions=…]` : une piste Ogg Opus de toute la période, émissions décodées, additionnées et réencodées.
+`GET /recordings/mix?srs_port=5002&since=…&until=…[&frequencies=…][&coalitions=…][&format=mp3]` : une piste de toute la période, émissions décodées, additionnées et réencodées.
 `frequencies` et `coalitions` filtrent comme dans la liste. Le site demande ainsi une piste par camp pour le zip du Tacview : `coalitions=2&coalitions=0` pour les bleus, `coalitions=1&coalitions=0` pour les rouges.
 La seconde n de la piste est l'heure `since` + n : c'est la piste à poser sous un Tacview ou une relecture.
 Au plus `max_mix_s` (6 h) ; un seul mixage à la fois (sinon 429), calculé en entier avant d'être servi ; serveur non enregistré : 404.
 Le silence ne coûte presque rien ; la parole coûte un décodage et un encodage : mesuré 13 s de CPU pour 3 h dont 30 min de parole, sur le PC de David (Ryzen 7 7800X3D), sans doute le double sur docker2.
+
+`format` (facultatif, ajouté le 2026-12-21) choisit le format de la piste :
+
+| `format` | Réponse | Pour qui | Taille |
+|---|---|---|---|
+| `ogg` (par défaut) | Ogg Opus, `audio/ogg` | un navigateur | le silence ne coûte presque rien : 9 Mo pour 6 h de silence |
+| `mp3` | MP3 à débit constant, `audio/mpeg` | Tacview | 32 kbit/s, mono 16 kHz : 14,4 Mo par heure, silence compris |
+
+Tacview lit l'audio par les décodeurs de Windows, qui n'en ont aucun pour l'Opus ; il déconseille le MP3 à débit variable, qui se cale mal.
+Le MP3 n'a ni en-tête Xing/Info ni étiquette ID3 : rien que des trames de 144 octets (36 ms), et sa durée se lit à sa taille.
+L'encodeur (`libmp3lame` du `ffmpeg` de l'image) retarde la voix d'environ 70 ms et termine la piste par une trame complétée : le fichier dure jusqu'à 0,15 s de plus que la période.
+L'encodage MP3 coûte en plus du mixage : mesuré 13 s pour 6 h de silence sur le même PC, contre 2,5 s en Ogg.
+Une autre valeur de `format` : 400 ; ffmpeg absent ou en échec : 500.
 
 `POST /recordings/mix` : la même piste, faite de morceaux de l'heure réelle (ajouté le 2026-12-21, VEAF/website-2026#347).
 Un serveur vide se met en pause ; le Tacview n'en garde rien, son horloge (l'heure mission) s'arrête quand l'heure réelle continue.
@@ -689,7 +702,7 @@ Le site place la radio d'un Tacview avec des segments, un par plage où la missi
 
 - La piste dure `length_s` secondes. Un segment prend les émissions qui **commencent** entre `since` et `until`, et place chacune à la seconde `at_s` + (son début − `since`) ; `at_s` peut être négatif (l'émission n'est alors entendue qu'à partir de 0).
 - Une émission d'aucun segment est laissée de côté : celles faites pendant une pause n'y sont pas. Une émission dans deux segments n'est placée qu'une fois, par le premier.
-- `frequencies` et `coalitions` filtrent comme ailleurs.
+- `frequencies` et `coalitions` filtrent comme ailleurs ; `format` (`ogg` par défaut, ou `mp3`) choisit le format, comme pour `GET`.
 - 1 à 1 000 segments ; `length_s` au plus `max_mix_s` ; du début du premier segment à la fin du dernier, au plus `max_list_s` ; un segment dont `until` ne suit pas `since` : 400. Serveur non enregistré : 404 ; un seul mixage à la fois (429), comme `GET`.
 
 `POST /recordings/delete` : efface sur demande (D3).

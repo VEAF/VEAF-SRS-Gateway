@@ -5,16 +5,20 @@ import time
 from datetime import UTC, datetime
 
 import httpx
+import numpy as np
 import pytest
 from conftest import FAST, tone
 from test_api import KEY, SITE_KEY, FakeTts
+from test_audio import needs_ffmpeg
 from test_receiver import F124, F251, PILOT, WINGMAN
-from test_recording import parse_pages
+from test_recording import mp3_frames, parse_pages
 
 from srs_gateway.api import create_app
+from srs_gateway.audio import decode_file
 from srs_gateway.config import ApiClient, RecordingConfig, ServerConfig, Settings
 from srs_gateway.gateway import Gateway
 from srs_gateway.opus import encode_pcm
+from srs_gateway.protocol import SAMPLE_RATE
 from srs_gateway.recording import KIND_SRS
 
 BOT = {"X-API-Key": KEY}
@@ -230,6 +234,47 @@ async def test_mix_segments(setup, opus_lib):
     assert decoded == []
     # le bot ne lit pas la radio enregistrée
     assert (await client.post("/recordings/mix", json=body, headers=BOT)).status_code == 403
+
+
+@needs_ffmpeg
+async def test_mix_mp3(setup, opus_lib):
+    """`format=mp3` : la même piste en MP3 à débit constant, pour Tacview ; Ogg reste le défaut."""
+    client, gateway, port = setup
+    speak(gateway, port, encode_pcm(opus_lib, tone(0.4)), T0)
+    params = {"srs_port": port, "since": iso(T0 - 1), "until": iso(T0 + 9), "format": "mp3"}
+    r = await client.get("/recordings/mix", params=params, headers=SITE)
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/mpeg"
+    assert set(mp3_frames(r.content)) == {(32, 16000)}
+    assert abs(len(r.content) / 4000 - 10) < 0.1
+    r = await client.get("/recordings/mix", params={**params, "format": "wav"}, headers=SITE)
+    assert r.status_code == 400
+
+
+@needs_ffmpeg
+async def test_mix_segments_mp3(setup, opus_lib):
+    """Les morceaux de l'heure réelle restent à leur place en MP3 : Zip à 1 s et 4 s, rien de la pause."""
+    client, gateway, port = setup
+    speak(gateway, port, encode_pcm(opus_lib, tone(0.4)), T0)
+    speak(gateway, port, encode_pcm(opus_lib, tone(0.4)), T0 + 2.5, freq=F124, origin=WINGMAN, sender="Mitch")
+    speak(gateway, port, encode_pcm(opus_lib, tone(0.4)), T0 + 5, sender="Zip")
+    body = {
+        "srs_port": port,
+        "length_s": 6,
+        "format": "mp3",
+        "segments": [
+            {"since": iso(T0 - 1), "until": iso(T0 + 1), "at_s": 0},
+            {"since": iso(T0 + 4), "until": iso(T0 + 9), "at_s": 3},
+        ],
+    }
+    r = await client.post("/recordings/mix", json=body, headers=SITE)
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/mpeg"
+    assert set(mp3_frames(r.content)) == {(32, 16000)}
+    pcm = await decode_file(r.content, 60)
+    assert abs(len(pcm) / SAMPLE_RATE - 6) < 0.15
+    loud = lambda a, b: np.abs(pcm[int(a * SAMPLE_RATE) : int(b * SAMPLE_RATE)]).max() > 1000  # noqa: E731
+    assert not loud(0, 0.95) and loud(1.1, 1.3)  # Zip à 1 s (70 ms de retard de l'encodeur)
+    assert not loud(1.6, 3.95)  # Mitch, pendant la pause : nulle part
+    assert loud(4.1, 4.3) and not loud(4.6, 6)
 
 
 @pytest.mark.parametrize(

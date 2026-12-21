@@ -35,7 +35,7 @@ Licence : GPL-3.0 (voir `LICENSE`).
 - Transpondeurs : la connexion d'écoute garde le transpondeur que SRS diffuse pour chaque pilote (codes des modes 1 à 4, IDENT), et `GET /transponders` le sert au bot, un par avion, avec l'identifiant DCS de l'avion.
   La SITAC du site s'en sert pour qu'un contrôleur reconnaisse un contact. Détail : [docs/API.md](docs/API.md), « Ajout du 2026-12-14 : transpondeurs ».
 - Enregistrement, seulement sur les serveurs `record = true` (aucun par défaut) : chaque émission, son Opus tel que reçu et une ligne d'index (fréquence, émetteur, heure réelle et heure mission), gardée 30 jours puis effacée.
-  Le site liste les émissions d'une période, lit l'une d'elles ou le mixage de toute la période en Ogg Opus, et efface sur demande la voix d'une personne.
+  Le site liste les émissions d'une période, lit l'une d'elles ou le mixage de toute la période en Ogg Opus (ou en MP3 à débit constant, pour Tacview), et efface sur demande la voix d'une personne.
   Pour rejouer un vol sur la SITAC (lot FEAT-RADIO-RECORDING-REPLAY de VMCT). Les joueurs sont prévenus par le message du jour, la connexion SRS et une page de la doc VMCT.
   Détail : [docs/API.md](docs/API.md), « Ajout du 2026-12-18 : enregistrement ».
 - API HTTP : `POST /say`, `POST /play`, `GET /health`, `GET /activity`, `GET /transponders`, `/recordings`, avec une clé en en-tête `X-API-Key` ; une clé par client (le bot, le site), dont le nom apparaît dans les journaux.

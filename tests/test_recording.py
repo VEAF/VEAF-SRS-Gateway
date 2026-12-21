@@ -372,6 +372,60 @@ def test_mix_silence_costs_little(recorder):
     assert len(set(packets[3:])) == 1
 
 
+MPEG2_L3_KBPS = (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)
+MPEG2_RATES = (22050, 24000, 16000)
+
+
+def mp3_frames(data: bytes) -> list[tuple[int, int]]:
+    """Les en-têtes de trame d'un MP3 MPEG-2 Layer III qui n'est fait que de trames : (kbit/s, Hz) de
+    chacune. Un octet hors trame (ID3, Xing, autre chose) fait échouer."""
+    frames, pos = [], 0
+    while pos < len(data):
+        b1, b2, b3 = data[pos + 1], data[pos + 2], data[pos + 3]
+        assert data[pos] == 0xFF and b1 & 0xE0 == 0xE0, f"pas d'en-tête de trame à l'octet {pos}"
+        assert (b1 >> 3) & 3 == 2 and (b1 >> 1) & 3 == 1, "pas du MPEG-2 Layer III"
+        kbps, rate = MPEG2_L3_KBPS[b2 >> 4], MPEG2_RATES[(b2 >> 2) & 3]
+        assert (b3 >> 6) == 3, "pas mono"
+        frames.append((kbps, rate))
+        pos += 72 * kbps * 1000 // rate + ((b2 >> 1) & 1)
+    assert pos == len(data)
+    return frames
+
+
+@needs_ffmpeg
+async def test_mix_mp3_is_constant_bitrate_and_places_each_transmission(recorder, opus_lib):
+    """Pour Tacview, qui lit par les décodeurs de Windows : MP3 à débit constant, mono 16 kHz."""
+    speak(recorder, encode_pcm(opus_lib, tone(1.0, 440)), T0 + 2)  # 440 Hz de 2 à 3 s
+    speak(recorder, encode_pcm(opus_lib, tone(1.0, 880)), T0 + 35, origin=WINGMAN, freq=F124)  # 2e fenêtre
+    assert recorder.flush()
+    data = b"".join(recorder.mix(5002, T0, T0 + 40, fmt="mp3"))
+    frames = mp3_frames(data)
+    assert set(frames) == {(32, 16000)}
+    # trames de 576 échantillons ; 70 ms de retard de l'encodeur et la dernière trame complétée en plus
+    assert 0 <= len(frames) * 576 / SAMPLE_RATE - 40 < 0.15
+    assert len(data) == len(frames) * 144  # 32 kbit/s : 4 000 octets par seconde
+    pcm = await decode_file(data, 600)
+    assert abs(len(pcm) / SAMPLE_RATE - 40) < 0.15  # le retard de l'encodeur en plus, 70 ms
+    second = lambda s: pcm[int(s * SAMPLE_RATE) : int((s + 0.8) * SAMPLE_RATE)]  # noqa: E731
+    assert np.abs(second(0.5)).max() < 300
+    assert abs(peak_hz(second(2.1), SAMPLE_RATE) - 440) < 5
+    assert np.abs(second(10)).max() < 300
+    assert abs(peak_hz(second(35.1), SAMPLE_RATE) - 880) < 5
+    assert not recorder._mixing.locked()
+
+
+def test_mix_mp3_without_ffmpeg(recorder, monkeypatch):
+    from srs_gateway import mp3
+    from srs_gateway.recording import MixBusy  # noqa: F401 : le verrou doit être rendu quand même
+
+    monkeypatch.setattr(mp3, "ffmpeg_path", lambda: None)
+    with pytest.raises(mp3.Mp3Error):
+        recorder.mix(5002, T0, T0 + 10, fmt="mp3")
+    assert not recorder._mixing.locked()
+    with pytest.raises(ValueError):
+        recorder.mix(5002, T0, T0 + 10, fmt="wav")
+
+
 # --------------------------------------------------------------------------- réception → enregistrement
 
 

@@ -33,6 +33,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .mp3 import encode_mp3
 from .ogg import MAX_PACKET, ogg_opus
 from .opus import Decoder, Encoder, OpusError
 from .protocol import FRAME_MS, FRAME_SAMPLES, SAMPLE_RATE, Modulation
@@ -47,6 +48,7 @@ CLOCK_STALE_S = 300.0  # une heure mission plus vieille que 5 min n'est plus cru
 PURGE_EVERY_S = 3600.0
 MIX_WINDOW_FRAMES = 750  # le mixage avance par fenêtres de 30 s : la mémoire ne dépend pas de la durée
 _STOP = object()
+MIX_FORMATS = ("ogg", "mp3")  # Ogg Opus pour le navigateur, MP3 CBR pour Tacview (`mp3.py`)
 
 # Origine d'une émission (D6)
 KIND_SRS = "srs"  # un client SRS : pilote, contrôleur, AWACS…
@@ -634,8 +636,10 @@ class Recorder:
         until: float,
         frequencies_hz: Iterable[float] | None = None,
         coalitions: Iterable[int] | None = None,
+        fmt: str = "ogg",
     ) -> Chunks:
-        """Les émissions d'une période (de quelques fréquences ou camps) mêlées en une piste Ogg Opus.
+        """Les émissions d'une période (de quelques fréquences ou camps) mêlées en une piste Ogg Opus, ou
+        en MP3 à débit constant (`fmt="mp3"`).
 
         La piste commence à `since` et dure jusqu'à `until` : la seconde n de la piste est l'heure
         `since + n`. Les émissions sont décodées et additionnées, puis réencodées ; le silence entre elles
@@ -644,7 +648,7 @@ class Recorder:
         if self.opus_lib is None:
             raise OpusError("libopus absente")
         rows = self._select(srs_port, since, until, frequencies_hz, 100_000, coalitions)
-        return self._mix_placed([(row, row["started_at"] - since) for row in rows], until - since)
+        return self._mix_placed([(row, row["started_at"] - since) for row in rows], until - since, fmt)
 
     def mix_segments(
         self,
@@ -653,8 +657,9 @@ class Recorder:
         segments: Iterable[tuple[float, float, float]],
         frequencies_hz: Iterable[float] | None = None,
         coalitions: Iterable[int] | None = None,
+        fmt: str = "ogg",
     ) -> Chunks:
-        """Une piste Ogg Opus de `length_s` secondes faite de morceaux de l'heure réelle.
+        """Une piste de `length_s` secondes faite de morceaux de l'heure réelle, en Ogg Opus ou en MP3.
 
         Chaque segment `(since, until, at)` prend les émissions qui *commencent* entre `since` et `until`
         et les place à la seconde `at + (début - since)` de la piste. Une émission d'aucun segment est
@@ -674,19 +679,33 @@ class Recorder:
                 # hors de la piste : rien à décoder
                 if place + (row["ended_at"] - row["started_at"]) > 0 and place < length_s:
                     placed[row["id"]] = (row, place)
-        return self._mix_placed(sorted(placed.values(), key=lambda p: p[1]), length_s)
+        return self._mix_placed(sorted(placed.values(), key=lambda p: p[1]), length_s, fmt)
 
-    def _mix_placed(self, placed: list[tuple[sqlite3.Row, float]], length_s: float) -> Chunks:
+    def _mix_placed(
+        self, placed: list[tuple[sqlite3.Row, float]], length_s: float, fmt: str = "ogg"
+    ) -> Chunks:
         """La piste de `length_s` secondes où chaque émission commence à la seconde donnée."""
+        if fmt not in MIX_FORMATS:
+            raise ValueError(f"format de piste inconnu : {fmt}")
         # Le mixage se calcule en entier ici, dans un fichier temporaire, puis se sert : le verrou ne dépend
         # pas de la vitesse à laquelle le client lit la réponse.
         if not self._mixing.acquire(blocking=False):
             raise MixBusy("un mixage est déjà en cours")
-        out = tempfile.SpooledTemporaryFile(max_size=8 * 2**20)  # noqa: SIM115 : fermé par Chunks
+        # ffmpeg écrit le MP3 directement dans le fichier : il lui faut un vrai fichier, pas la mémoire
+        if fmt == "mp3":
+            out = tempfile.TemporaryFile()  # noqa: SIM115 : fermé par Chunks
+        else:
+            out = tempfile.SpooledTemporaryFile(max_size=8 * 2**20)  # noqa: SIM115 : fermé par Chunks
         try:
             total = max(0, round(length_s / FRAME_S))
-            for page in ogg_opus(self._mixed_frames(placed, total), pre_skip=0):
-                out.write(page)
+            windows = self._mixed_windows(placed, total)
+            if fmt == "mp3":
+                encode_mp3(
+                    (np.zeros(n * FRAME_SAMPLES, np.int16) if pcm is None else pcm for n, pcm in windows), out
+                )
+            else:
+                for page in ogg_opus(self._opus_frames(windows), pre_skip=0):
+                    out.write(page)
             out.seek(0)
         except BaseException:
             out.close()
@@ -695,39 +714,42 @@ class Recorder:
             self._mixing.release()
         return Chunks(out)
 
-    def _mixed_frames(self, placed: list[tuple[sqlite3.Row, float]], total: int) -> Iterator[bytes]:
-        lib = self.opus_lib
+    def _mixed_windows(
+        self, placed: list[tuple[sqlite3.Row, float]], total: int
+    ) -> Iterator[tuple[int, np.ndarray | None]]:
+        """La piste de `total` trames, par fenêtres de 30 s : `(trames, PCM int16)`, ou `(trames, None)`
+        quand personne ne parle dans la fenêtre (rien à décoder ni à additionner)."""
+        pending = list(placed)  # dans l'ordre de leur place dans la piste
+        decoded: list[tuple[int, np.ndarray]] = []  # (premier échantillon dans la piste, PCM)
+        for start in range(0, total, MIX_WINDOW_FRAMES):
+            count = min(MIX_WINDOW_FRAMES, total - start)
+            w0, w1 = start * FRAME_SAMPLES, (start + count) * FRAME_SAMPLES
+            while pending and round(pending[0][1] * SAMPLE_RATE) < w1:
+                row, at = pending.pop(0)
+                decoded.append(self._decode(row, at))
+            decoded = [(f, p) for f, p in decoded if f + len(p) > w0]
+            if not decoded:
+                yield count, None
+                continue
+            buf = np.zeros(w1 - w0, dtype=np.int32)
+            for first, pcm in decoded:
+                lo, hi = max(first, w0), min(first + len(pcm), w1)
+                if lo < hi:
+                    buf[lo - w0 : hi - w0] += pcm[lo - first : hi - first]
+            decoded = [(f, p) for f, p in decoded if f + len(p) > w1]
+            yield count, np.clip(buf, -32768, 32767).astype(np.int16)
+
+    def _opus_frames(self, windows: Iterable[tuple[int, np.ndarray | None]]) -> Iterator[bytes]:
+        """Les fenêtres de la piste en trames Opus ; le silence ne coûte presque rien (une trame prête,
+        recopiée)."""
         silence = self._silence()
-        enc = Encoder(lib)
+        enc = Encoder(self.opus_lib)
         zero = np.zeros(FRAME_SAMPLES, dtype=np.int16)
         try:
             quiet = 0  # trames nulles d'affilée : les premières passent par l'encodeur, qui s'apaise
-            pending = list(placed)  # dans l'ordre de leur place dans la piste
-            decoded: list[tuple[int, np.ndarray]] = []  # (premier échantillon dans la piste, PCM)
-            for start in range(0, total, MIX_WINDOW_FRAMES):
-                count = min(MIX_WINDOW_FRAMES, total - start)
-                w0, w1 = start * FRAME_SAMPLES, (start + count) * FRAME_SAMPLES
-                while pending and round(pending[0][1] * SAMPLE_RATE) < w1:
-                    row, at = pending.pop(0)
-                    decoded.append(self._decode(row, at))
-                decoded = [(f, p) for f, p in decoded if f + len(p) > w0]
-                if not decoded:  # personne ne parle dans la fenêtre : rien à décoder ni à additionner
-                    for _ in range(count):
-                        if quiet < 3:
-                            quiet += 1
-                            yield enc.encode(zero)
-                        else:
-                            yield silence
-                    continue
-                buf = np.zeros(w1 - w0, dtype=np.int32)
-                for first, pcm in decoded:
-                    lo, hi = max(first, w0), min(first + len(pcm), w1)
-                    if lo < hi:
-                        buf[lo - w0 : hi - w0] += pcm[lo - first : hi - first]
-                decoded = [(f, p) for f, p in decoded if f + len(p) > w1]
-                out = np.clip(buf, -32768, 32767).astype(np.int16)
+            for count, out in windows:
                 for k in range(count):
-                    frame = out[k * FRAME_SAMPLES : (k + 1) * FRAME_SAMPLES]
+                    frame = zero if out is None else out[k * FRAME_SAMPLES : (k + 1) * FRAME_SAMPLES]
                     if frame.any():
                         quiet = 0
                         yield enc.encode(frame)
